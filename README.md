@@ -1,0 +1,101 @@
+# AncsBridge
+
+把 iPhone 的通知桥接到 Windows 桌面 —— 一个原生 Win32 + WinRT 的小工具，不需要安装 App Store 客户端，也不需要重装系统组件。
+
+- **原理**：Windows 电脑作为 BLE 外设（peripheral）启动 ANCS（Apple Notification Center Service）客户端会话；iPhone 作为 central 连接过来，通过 GATT 把通知推送到电脑。
+- **特性**：右下角原生自绘弹窗、验证码自动识别并复制到剪贴板、应用/关键词过滤、去重、可配置外观。
+
+## 功能
+
+| 功能 | 说明 |
+| --- | --- |
+| BLE ANCS 接收 | 通过 Windows 自带蓝牙（WinRT GATT API）直接读取 iPhone 通知 |
+| 通知弹窗 | 右下角堆叠卡片，可配置宽度、停留时长、最大条数、位置 |
+| 验证码识别 | 从通知文本中保守提取 4–8 位验证码；弹窗显示「点击复制」按钮 |
+| 验证码自动复制 | 收到带验证码的通知时自动写入剪贴板（可关） |
+| 通知过滤 | 按 App 黑名单/白名单、关键词、去重间隔过滤 |
+| 设置界面 | 连接 / 通知 / 通用三页；配置写入 JSON，修改即时生效 |
+| 托盘 | 关闭到托盘、开机自启、托盘菜单切换弹窗/重连 |
+| 深色模式 | 跟随系统 / 浅色 / 深色 |
+
+## 系统要求
+
+- **Windows 10 1809+ / Windows 11**，蓝牙适配器支持 BLE（Bluetooth 4.0+）。
+- 本机为 **Win11 24H2** 实测；Win10 较新版本应可用（使用 `Windows.Devices.Bluetooth.*` WinRT API）。
+- iPhone 已在系统蓝牙中与这台电脑配对过（ANCS 需要配对/信任关系）。
+- 发布版为单文件 `AncsBridge.exe`（~340 KB），无需运行库。
+
+## 快速开始
+
+1. **配对 iPhone**：在 iPhone「设置 → 蓝牙」中让这台电脑出现在列表并配对（连接一次）。
+2. **运行** `build/AncsBridge.exe`，托盘出现图标；双击或菜单「打开设置」。
+3. 设置 → 「连接」页应显示「已连接」；若显示「等待 iPhone」，在 iPhone 蓝牙里点一下这台电脑重新连接。
+4. iPhone 收到通知（短信/微信/邮件…）时，右下角弹出卡片；含验证码时按钮可点击复制。
+
+> 首次连接时 Windows 可能提示权限，请允许蓝牙访问。
+
+## 构建
+
+需要 **MinGW-w64 g++（15+）**，在 MSYS2/Git Bash 环境下：
+
+```bash
+./build.sh release     # build/AncsBridge.exe（-O2 -s）
+./build.sh debug       # 带调试符号
+```
+
+等价的手工命令见 `build.sh`（源文件 + 链接库一览）。
+
+单元测试：
+
+```bash
+tests/run_tests.sh
+```
+
+## 配置
+
+配置文件：`%LOCALAPPDATA%\AncsBridge\config.json`，日志：`%LOCALAPPDATA%\AncsBridge\ancsbridge.log`。
+
+```jsonc
+{
+  "connection": { "autoReconnect": true, "reconnectDelaySec": 5 },
+  "popup": { "enabled": true, "durationMs": 6000, "width": 380, "maxVisible": 4,
+             "position": "bottom-right", "showAppName": true },
+  "otp": { "enabled": true, "autoCopy": true },
+  "filter": { "appMode": "off", "apps": [], "keywordMode": "off", "keywords": [], "dedupSec": 3 },
+  "general": { "theme": "system", "closeToTray": true, "autoStart": false }
+}
+```
+
+界面里的修改会立即保存；手动改文件后点设置页的「重新加载配置」生效。详见 [docs/USAGE.md](docs/USAGE.md)。
+
+## 目录结构
+
+```
+src/            应用源码（Win32 GUI + WinRT 手写 ABI）
+  link.cpp      BLE/ANCS 会话、广播、重连、健康检查
+  ancs.cpp      ANCS 协议解析
+  otp.cpp       验证码提取（保守打分）
+  popup.cpp     自绘通知弹窗
+  settings_window.cpp  设置界面
+  ...
+tests/          单元测试与测试 harness
+docs/           使用说明、架构与蓝牙说明
+build.sh        一键构建脚本
+```
+
+## 蓝牙与性能说明
+
+- ANCS 会话期间：订阅成功后**立即停止所有 BLE 广播**，不再占用 2.4 GHz 时隙；断开后下一轮重新广播。
+- 重连扫描、健康检查、空闲刷新都做了降频，尽量减少对 BLE 鼠标/键盘等设备的影响。
+- 仍会保留与 iPhone 的一条 BLE 连接（ANCS 必需）。更多分析见 [docs/BLUETOOTH.md](docs/BLUETOOTH.md)。
+
+## 已知限制
+
+- Windows 不暴露 BLE 连接间隔，无法进一步降低 BLE 连接本身的开销。
+- 仅支持 Windows（依赖 WinRT 蓝牙 API 与 Win32 UI）。
+- 通知文本为纯文本展示，不解析扩展属性（如通知的完整附件）。
+- 需要 iPhone 端在蓝牙里保持与本机的配对/连接。
+
+## 许可
+
+MIT License（见 `LICENSE`）。
