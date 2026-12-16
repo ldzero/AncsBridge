@@ -792,12 +792,12 @@ RoundResult run_round(const std::atomic<bool>& stop,
     std::thread writer(writer_main, shared, cpChar);
     onState(LinkState::Subscribed, "");
     log_line("ANCS", "ANCS 已订阅，开始收通知");
-    // The iPhone is connected now: stop both periodic BLE advertisers. Keeping them running
-    // for the whole session competes with other BLE devices (BLE mice/keyboards) on the
-    // shared 2.4 GHz radio and can cause input lag. They are restarted by the next round
-    // when the link drops.
+    // The iPhone is connected now: tear down the ANCS advertiser and the presence GATT
+    // service provider entirely. Keeping them alive for the whole session competes with other
+    // BLE devices (BLE mice/keyboards) on the shared 2.4 GHz radio and can cause input lag.
+    // They are restarted by the next round when the link drops.
     adv.stop();
-    gatt.stop_advertising();
+    gatt.stop();
 
     RoundResult result = RoundResult::Failed;
     int misses = 0;
