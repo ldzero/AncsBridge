@@ -22,13 +22,16 @@ struct Popup {
     bool closeHover = false;
     int margin = 10; // shadow margin inside the window
     std::wstring app, title, body;
-    std::wstring code;       // verification code (shown as a copy button)
-    bool copied = false;     // briefly true after the user copied the code
+    std::wstring code;      // verification code (primary "copy code" button)
+    std::wstring copyText;  // full notification text ("copy all" / generic copy button)
+    bool copiedCode = false; // briefly true after the user copied the code
+    bool copiedText = false; // briefly true after the user copied the whole text
+    bool codeHover = false;
     bool copyHover = false;
     COLORREF accent = RGB(43, 108, 246);
     int titleH = 0, bodyH = 0;
     int innerW = 0;
-    int codeRowH = 0;        // height of the copy-button row (0 when no code)
+    int codeRowH = 0;        // height of the action button row (0 when no button)
 };
 
 // measurement graphics (1x1 dummy)
@@ -136,7 +139,7 @@ void compute_geometry(Popup* p, int width) {
     int titleH = measure_lines_height(p->title, innerW, titlePx, true, titleMaxLines);
     int bodyH = measure_lines_height(p->body, innerW, bodyPx, false, bodyMaxLines);
     int appRowH = showApp ? std::max(dot, S(20)) : 0;
-    int codeRowH = p->code.empty() ? 0 : S(30);
+    int codeRowH = (p->code.empty() && p->copyText.empty()) ? 0 : S(30);
     int h = margin + pad + appRowH + (titleH > 0 ? (showApp ? S(6) : 0) + titleH : 0) +
             (bodyH > 0 ? S(4) + bodyH : 0) + (codeRowH > 0 ? S(10) + codeRowH : 0) + pad + margin;
     h = std::max(h, S(64));
@@ -149,8 +152,8 @@ void compute_geometry(Popup* p, int width) {
     p->innerW = innerW;
 }
 
-// Geometry of the "copy code" button (in window coordinates). Returns false when the popup has no code.
-bool code_button_rect(const Popup* p, RECT& out) {
+// The horizontal action row at the bottom of the card (copy code / copy text).
+bool action_row_rect(const Popup* p, RECT& out) {
     if (!p || p->codeRowH <= 0) return false;
     int M = p->margin, pad = S(14);
     int x = M + pad;
@@ -158,6 +161,28 @@ bool code_button_rect(const Popup* p, RECT& out) {
     int w = p->w - 2 * (M + pad);
     out = RECT{x, y, x + w, y + p->codeRowH};
     return true;
+}
+
+// Geometry of the "copy code" button. Returns false when there is no verification code.
+bool code_button_rect(const Popup* p, RECT& out) {
+    RECT row{};
+    if (!action_row_rect(p, row) || p->code.empty()) return false;
+    if (!p->copyText.empty()) row.right -= S(96) + S(8); // leave room for the "复制全文" button
+    out = row;
+    return true;
+}
+
+// Geometry of the notification-text copy button. Returns false when copyContent is disabled.
+bool text_button_rect(const Popup* p, RECT& out) {
+    RECT row{};
+    if (!action_row_rect(p, row) || p->copyText.empty()) return false;
+    if (!p->code.empty()) row.left = row.right - S(96);
+    out = row;
+    return true;
+}
+
+bool rect_contains(const RECT& r, POINT pt) {
+    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
 }
 
 void paint_and_update(Popup* p) {
@@ -240,30 +265,42 @@ void paint_and_update(Popup* p) {
             draw_text(g, p->body, br, S(13), false, g_ui.popupBody, 0, 0, TEXT_WRAP | TEXT_ELLIPSIS);
         }
 
-        // "复制验证码 123456" button (click copies the code to the clipboard)
+        // action row: "复制验证码 123456" (primary) and/or "复制全文 / 点击复制通知内容"
         if (p->codeRowH > 0) {
-            RECT rb{};
-            if (code_button_rect(p, rb)) {
+            auto draw_action_btn = [&](const RECT& rb, const std::wstring& label, bool copied, bool hover,
+                                       bool primary) {
                 Gdiplus::RectF rf((Gdiplus::REAL)rb.left, (Gdiplus::REAL)rb.top, (Gdiplus::REAL)(rb.right - rb.left),
                                   (Gdiplus::REAL)(rb.bottom - rb.top));
-                if (p->copied) {
-                    fill_round(g, rf, S(8), gc(g_ui.dark ? RGB(20, 83, 45) : RGB(220, 252, 231), 255));
-                    stroke_round(g, rf, S(8), gc(g_ui.dark ? RGB(74, 222, 128) : RGB(22, 163, 74), 255));
-                } else if (p->copyHover) {
-                    fill_round(g, rf, S(8), gc(g_ui.accentHover, 255));
+                COLORREF fillCol = g_ui.accent;
+                COLORREF textCol = g_ui.onAccent;
+                COLORREF borderCol = 0;
+                bool bordered = false;
+                if (copied) {
+                    fillCol = g_ui.dark ? RGB(20, 83, 45) : RGB(220, 252, 231);
+                    borderCol = g_ui.dark ? RGB(74, 222, 128) : RGB(22, 163, 74);
+                    textCol = g_ui.dark ? RGB(134, 239, 172) : RGB(21, 128, 61);
+                    bordered = true;
+                } else if (primary) {
+                    fillCol = hover ? g_ui.accentHover : g_ui.accent;
                 } else {
-                    fill_round(g, rf, S(8), gc(g_ui.accent, 255));
+                    fillCol = hover ? g_ui.sidebarHover : (g_ui.dark ? RGB(48, 54, 62) : RGB(241, 245, 249));
+                    borderCol = g_ui.popupBorder;
+                    textCol = g_ui.text;
+                    bordered = true;
                 }
-                std::wstring label;
-                COLORREF tcol;
-                if (p->copied) {
-                    label = L"\u2713 已复制";
-                    tcol = g_ui.dark ? RGB(134, 239, 172) : RGB(21, 128, 61);
-                } else {
-                    label = L"点击复制 " + p->code;
-                    tcol = g_ui.onAccent;
-                }
-                draw_text(g, label, rf, S(13), true, tcol, 1, 1, TEXT_SINGLE | TEXT_ELLIPSIS);
+                fill_round(g, rf, S(8), gc(fillCol, 255));
+                if (bordered) stroke_round(g, rf, S(8), gc(borderCol, 255));
+                draw_text(g, label, rf, S(13), true, textCol, 1, 1, TEXT_SINGLE | TEXT_ELLIPSIS);
+            };
+            RECT rb{};
+            if (code_button_rect(p, rb)) {
+                std::wstring label = p->copiedCode ? L"\u2713 已复制" : (L"点击复制 " + p->code);
+                draw_action_btn(rb, label, p->copiedCode, p->codeHover, true);
+            }
+            if (text_button_rect(p, rb)) {
+                bool both = !p->code.empty();
+                std::wstring label = p->copiedText ? L"\u2713 已复制" : (both ? L"复制全文" : L"点击复制通知内容");
+                draw_action_btn(rb, label, p->copiedText, p->copyHover, !both);
             }
         }
     }
@@ -404,10 +441,12 @@ LRESULT CALLBACK popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int closeY = p->margin + S(14) - S(2);
             bool ch = pt.x >= closeX && pt.x <= closeX + closeSize && pt.y >= closeY && pt.y <= closeY + closeSize;
             RECT rb{};
-            bool hv = code_button_rect(p, rb) && pt.x >= rb.left && pt.x <= rb.right && pt.y >= rb.top && pt.y <= rb.bottom;
-            if (ch != p->closeHover || hv != p->copyHover) {
+            bool codeHv = code_button_rect(p, rb) && rect_contains(rb, pt);
+            bool textHv = text_button_rect(p, rb) && rect_contains(rb, pt);
+            if (ch != p->closeHover || codeHv != p->codeHover || textHv != p->copyHover) {
                 p->closeHover = ch;
-                p->copyHover = hv;
+                p->codeHover = codeHv;
+                p->copyHover = textHv;
                 // layered window: explicit repaint (no WM_PAINT)
                 paint_and_update(p);
             }
@@ -416,8 +455,9 @@ LRESULT CALLBACK popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSELEAVE:
             if (p) {
                 p->hover = false;
-                if (p->closeHover || p->copyHover) {
+                if (p->closeHover || p->codeHover || p->copyHover) {
                     p->closeHover = false;
+                    p->codeHover = false;
                     p->copyHover = false;
                     paint_and_update(p);
                 }
@@ -435,23 +475,32 @@ LRESULT CALLBACK popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int closeY = p->margin + S(14) - S(2);
             bool onClose = pt.x >= closeX && pt.x <= closeX + closeSize && pt.y >= closeY && pt.y <= closeY + closeSize;
             RECT rb{};
-            bool onCopy = code_button_rect(p, rb) && pt.x >= rb.left && pt.x <= rb.right && pt.y >= rb.top && pt.y <= rb.bottom;
-            if (onCopy && !p->copied && p->phase != 2) {
-                bool ok = set_clipboard_text_utf8(wstr_to_utf8(p->code));
+            bool onCode = code_button_rect(p, rb) && rect_contains(rb, pt);
+            bool onText = text_button_rect(p, rb) && rect_contains(rb, pt);
+            auto copy_and_feedback = [&](const std::wstring& text, bool& copiedFlag) {
+                bool ok = set_clipboard_text_utf8(wstr_to_utf8(text));
                 if (ok) {
-                    p->copied = true;
+                    copiedFlag = true;
+                    p->codeHover = false;
                     p->copyHover = false;
                     paint_and_update(p);
                     // brief "已复制" feedback, then close
                     if (p->hwnd) SetTimer(p->hwnd, 2, 700, nullptr);
                 }
+            };
+            if (onCode && !p->copiedCode && p->phase != 2) {
+                copy_and_feedback(p->code, p->copiedCode);
+                return 0;
+            }
+            if (onText && !p->copiedText && p->phase != 2) {
+                copy_and_feedback(p->copyText, p->copiedText);
                 return 0;
             }
             if (onClose || p->phase != 2) start_closing(p, true);
             return 0;
         }
         case WM_SETCURSOR:
-            if (p && (p->closeHover || p->copyHover)) {
+            if (p && (p->closeHover || p->codeHover || p->copyHover)) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
@@ -533,6 +582,7 @@ void PopupManager::show(const PopupContent& content, const Config& cfg) {
     p->title = utf8_to_wstr(content.title);
     p->body = utf8_to_wstr(content.body);
     p->code = utf8_to_wstr(content.code);
+    p->copyText = cfg.copyContentEnabled ? utf8_to_wstr(content.copyText) : std::wstring();
     p->accent = app_accent(content.appId);
     p->durationMs = (DWORD)cfg.popupDurationMs;
     compute_geometry(p, g_mgr->targetWidth);

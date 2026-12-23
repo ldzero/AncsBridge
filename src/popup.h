@@ -10,7 +10,8 @@ struct PopupContent {
     std::string appName;
     std::string title;
     std::string body;
-    std::string code; // one-time verification code, empty when none detected
+    std::string code;     // one-time verification code, empty when none detected
+    std::string copyText; // full notification text (title/body) for the one-click copy button
 };
 
 class PopupManager {

@@ -17,6 +17,13 @@ build_run() {
 }
 
 build_run test_otp tests/test_otp.cpp src/otp.cpp
+build_run test_config tests/test_config.cpp src/config.cpp src/json.cpp src/util.cpp \
+    -lwindowsapp -lruntimeobject -lole32
+build_run test_autostart tests/test_autostart.cpp src/autostart.cpp src/util.cpp \
+    -ltaskschd -lsecur32 -lole32 -loleaut32 -luuid -ladvapi32 -luser32 -lgdi32 -lshlwapi \
+    -lwindowsapp -lruntimeobject
 build_run test_filter tests/test_filter.cpp src/filter.cpp src/config.cpp src/json.cpp src/util.cpp \
     src/popup.cpp src/widgets.cpp -lgdiplus -luser32 -lgdi32 -lole32 -lwindowsapp -lruntimeobject -lmsimg32
+build_run test_popup_copy tests/test_popup_copy.cpp src/config.cpp src/json.cpp src/util.cpp \
+    src/popup.cpp -lgdiplus -luser32 -lgdi32 -lole32 -lwindowsapp -lruntimeobject -lmsimg32
 echo "All tests passed."

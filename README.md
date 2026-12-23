@@ -2,8 +2,10 @@
 
 把 iPhone 的通知桥接到 Windows 桌面 —— 一个原生 Win32 + WinRT 的小工具，不需要安装 App Store 客户端，也不需要重装系统组件。
 
+当前版本：**v1.1.0**（更新内容见 [CHANGELOG.md](CHANGELOG.md)）
+
 - **原理**：Windows 电脑作为 BLE 外设（peripheral）启动 ANCS（Apple Notification Center Service）客户端会话；iPhone 作为 central 连接过来，通过 GATT 把通知推送到电脑。
-- **特性**：右下角原生自绘弹窗、验证码自动识别并复制到剪贴板、应用/关键词过滤、去重、可配置外观。
+- **特性**：右下角原生自绘弹窗、验证码自动识别并复制到剪贴板、通知内容一键复制、应用/关键词过滤、去重、可配置外观、任务计划程序开机自启。
 
 ## 功能
 
@@ -13,9 +15,11 @@
 | 通知弹窗 | 右下角堆叠卡片，可配置宽度、停留时长、最大条数、位置 |
 | 验证码识别 | 从通知文本中保守提取 4–8 位验证码；弹窗显示「点击复制」按钮 |
 | 验证码自动复制 | 收到带验证码的通知时自动写入剪贴板（可关） |
+| 通知内容一键复制 | 每条通知弹窗都有复制按钮；带验证码时并排显示「复制验证码 / 复制全文」（可关） |
 | 通知过滤 | 按 App 黑名单/白名单、关键词、去重间隔过滤 |
 | 设置界面 | 连接 / 通知 / 通用三页；配置写入 JSON，修改即时生效 |
 | 托盘 | 关闭到托盘、开机自启、托盘菜单切换弹窗/重连 |
+| 开机自启 | 任务计划程序登录任务：登录即启动（不经过资源管理器启动项延迟），进程优先级高于普通启动项；不可用时回退注册表 Run |
 | 深色模式 | 跟随系统 / 浅色 / 深色 |
 
 ## 系统要求
@@ -23,7 +27,7 @@
 - **Windows 10 1809+ / Windows 11**，蓝牙适配器支持 BLE（Bluetooth 4.0+）。
 - 本机为 **Win11 24H2** 实测；Win10 较新版本应可用（使用 `Windows.Devices.Bluetooth.*` WinRT API）。
 - iPhone 已在系统蓝牙中与这台电脑配对过（ANCS 需要配对/信任关系）。
-- 发布版为单文件 `AncsBridge.exe`（~340 KB），无需运行库。
+- 发布版为单文件 `AncsBridge.exe`（~350 KB），无需运行库。
 
 ## 快速开始
 
@@ -59,7 +63,7 @@ tests/run_tests.sh
 {
   "connection": { "autoReconnect": true, "reconnectDelaySec": 5 },
   "popup": { "enabled": true, "durationMs": 6000, "width": 380, "maxVisible": 4,
-             "position": "bottom-right", "showAppName": true },
+             "position": "bottom-right", "showAppName": true, "copyContent": true },
   "otp": { "enabled": true, "autoCopy": true },
   "filter": { "appMode": "off", "apps": [], "keywordMode": "off", "keywords": [], "dedupSec": 3 },
   "general": { "theme": "system", "closeToTray": true, "autoStart": false }
@@ -75,8 +79,10 @@ src/            应用源码（Win32 GUI + WinRT 手写 ABI）
   link.cpp      BLE/ANCS 会话、广播、重连、健康检查
   ancs.cpp      ANCS 协议解析
   otp.cpp       验证码提取（保守打分）
+  autostart.cpp 开机自启（任务计划程序登录任务 + Run 回退）
   popup.cpp     自绘通知弹窗
   settings_window.cpp  设置界面
+  version.h     版本号
   ...
 tests/          单元测试与测试 harness
 docs/           使用说明、架构与蓝牙说明
@@ -95,6 +101,17 @@ build.sh        一键构建脚本
 - 仅支持 Windows（依赖 WinRT 蓝牙 API 与 Win32 UI）。
 - 通知文本为纯文本展示，不解析扩展属性（如通知的完整附件）。
 - 需要 iPhone 端在蓝牙里保持与本机的配对/连接。
+
+## 更新日志
+
+### v1.1.0
+
+- **开机自启升级**：改用任务计划程序创建当前用户的登录任务（`AncsBridge`），登录即启动，不再受资源管理器 Run 启动项延迟/限流影响；任务优先级设为 Normal（高于默认任务），以 `--autostart` 启动时进程提升为 `ABOVE_NORMAL_PRIORITY_CLASS`；注册失败自动回退到原来的 `HKCU\...\Run` 注册表项。
+- **通知内容一键复制**：新增开关「其他通知也显示一键复制按钮」（配置文件 `popup.copyContent`，默认开启）。普通通知底部显示「点击复制通知内容」；带验证码的通知并排显示「复制验证码 xxx」与「复制全文」。关闭后仅保留验证码复制按钮。
+- 版本号更新为 `v1.1.0`（设置 → 通用 → 数据与关于、启动日志）。
+- 新增单元测试：配置读写、开机自启任务注册、弹窗复制按钮交互。
+
+完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 

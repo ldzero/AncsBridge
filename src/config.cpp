@@ -133,6 +133,7 @@ bool Config::load(const std::wstring& path, std::string* err) {
         popupMaxVisible = p->getInt("maxVisible", popupMaxVisible);
         popupPosition = p->getStr("position", popupPosition);
         popupShowApp = p->getBool("showAppName", popupShowApp);
+        copyContentEnabled = p->getBool("copyContent", copyContentEnabled);
     }
     if (const Json* o = root.find("otp")) {
         otpEnabled = o->getBool("enabled", otpEnabled);
@@ -170,6 +171,7 @@ bool Config::save(const std::wstring& path) const {
     popup.set("maxVisible", Json::num(popupMaxVisible));
     popup.set("position", Json::str(popupPosition));
     popup.set("showAppName", Json::boolean(popupShowApp));
+    popup.set("copyContent", Json::boolean(copyContentEnabled));
     root.set("popup", std::move(popup));
 
     Json otp = Json::object();

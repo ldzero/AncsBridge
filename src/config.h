@@ -15,6 +15,7 @@ struct Config {
     int popupMaxVisible = 4;
     std::string popupPosition = "bottom-right"; // bottom-right | bottom-left | top-right | top-left
     bool popupShowApp = true;
+    bool copyContentEnabled = true; // show a one-click "copy notification text" button on every popup
 
     // ---- 验证码 ----
     bool otpEnabled = true;   // detect codes in notification text, show "copy code" button on popup

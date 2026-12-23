@@ -3,6 +3,7 @@
 #include "ui_theme.h"
 #include "widgets.h"
 #include "tray.h"
+#include "version.h"
 #include "winrt_base.h"
 #include <shellapi.h>
 #include <windowsx.h>
@@ -30,6 +31,7 @@ enum CtrlId : int {
     IDC_POPUP_POS,
     IDC_OTP_ENABLED,
     IDC_OTP_AUTOCOPY,
+    IDC_COPY_CONTENT,
     IDC_APP_MODE,
     IDC_KEYWORD_MODE,
     IDC_THEME,
@@ -92,7 +94,7 @@ struct SettingsWin {
     COLORREF editBrushColor = CLR_INVALID;
 
     HWND hAutoReconnect = nullptr, hPopupEnabled = nullptr, hPopupShowApp = nullptr;
-    HWND hOtpEnabled = nullptr, hOtpAutoCopy = nullptr;
+    HWND hOtpEnabled = nullptr, hOtpAutoCopy = nullptr, hCopyContent = nullptr;
     HWND hSegPos = nullptr, hSegAppMode = nullptr, hSegKeywordMode = nullptr, hSegTheme = nullptr;
     HWND hCloseTray = nullptr, hAutoStart = nullptr;
     HWND hBtnReconnect = nullptr, hBtnOpenDir = nullptr, hBtnReload = nullptr, hBtnOpenLog = nullptr,
@@ -195,6 +197,7 @@ void create_controls(HWND hwnd) {
     w.hPopupShowApp = widget_toggle(hwnd, IDC_POPUP_SHOWAPP, false, 0, 0, 10, 10);
     w.hOtpEnabled = widget_toggle(hwnd, IDC_OTP_ENABLED, false, 0, 0, 10, 10);
     w.hOtpAutoCopy = widget_toggle(hwnd, IDC_OTP_AUTOCOPY, false, 0, 0, 10, 10);
+    w.hCopyContent = widget_toggle(hwnd, IDC_COPY_CONTENT, false, 0, 0, 10, 10);
     w.hCloseTray = widget_toggle(hwnd, IDC_CLOSE_TRAY, false, 0, 0, 10, 10);
     w.hAutoStart = widget_toggle(hwnd, IDC_AUTOSTART, false, 0, 0, 10, 10);
 
@@ -217,7 +220,7 @@ void create_controls(HWND hwnd) {
     w.hEditKw = create_edit(hwnd, IDC_EDIT_KEYWORD_LIST, true);
     w.hEditDedup = create_edit(hwnd, IDC_EDIT_DEDUP, false);
 
-    w.allControls = {w.hAutoReconnect, w.hPopupEnabled, w.hPopupShowApp, w.hOtpEnabled, w.hOtpAutoCopy,
+    w.allControls = {w.hAutoReconnect, w.hPopupEnabled, w.hPopupShowApp, w.hOtpEnabled, w.hOtpAutoCopy, w.hCopyContent,
                      w.hCloseTray, w.hAutoStart,
                      w.hSegPos, w.hSegAppMode, w.hSegKeywordMode, w.hSegTheme,
                      w.hBtnReconnect, w.hBtnOpenDir, w.hBtnReload, w.hBtnOpenLog, w.hBtnReset,
@@ -265,6 +268,7 @@ void sync_all_controls() {
     widget_toggle_set(w.hPopupShowApp, c.popupShowApp);
     widget_toggle_set(w.hOtpEnabled, c.otpEnabled);
     widget_toggle_set(w.hOtpAutoCopy, c.otpAutoCopy);
+    widget_toggle_set(w.hCopyContent, c.copyContentEnabled);
     widget_toggle_set(w.hCloseTray, c.closeToTray);
     widget_toggle_set(w.hAutoStart, c.autoStart);
     widget_segmented_set(w.hSegPos, pos_to_index(c.popupPosition));
@@ -364,7 +368,7 @@ void rebuild_layout() {
         iy += 44;
 
         y = 388;
-        add_card(x, y, cw, 108, L"验证码识别与复制");
+        add_card(x, y, cw, 148, L"验证码与一键复制");
         iy = y + 38;
         row_label(x, iy, L"自动识别验证码并显示复制按钮");
         add_widget(w.hOtpEnabled, x + cw - 20 - 46, iy + 3, 46, 28);
@@ -372,23 +376,26 @@ void rebuild_layout() {
         row_label(x, iy, L"收到验证码时自动复制到剪贴板");
         add_widget(w.hOtpAutoCopy, x + cw - 20 - 46, iy + 3, 46, 28);
         iy += 38;
+        row_label(x, iy, L"其他通知也显示一键复制按钮");
+        add_widget(w.hCopyContent, x + cw - 20 - 46, iy + 3, 46, 28);
+        iy += 38;
 
-        y = 510;
-        add_card(x, y, cw, 268, L"过滤规则");
-        iy = y + 38;
+        y = 544;
+        add_card(x, y, cw, 250, L"过滤规则");
+        iy = y + 36;
         row_label(x, iy, L"应用过滤 · 每行一个 App 标识");
         add_widget(w.hSegAppMode, x + cw - 20 - 280, iy, 280, 34);
-        iy += 42;
-        add_edit(w.hEditApps, IDC_EDIT_APP_LIST, x + 20, iy, cw - 40, 50, true);
-        iy += 56;
+        iy += 36;
+        add_edit(w.hEditApps, IDC_EDIT_APP_LIST, x + 20, iy, cw - 40, 46, true);
+        iy += 50;
         row_label(x, iy, L"关键词过滤 · 每行一个关键词");
         add_widget(w.hSegKeywordMode, x + cw - 20 - 320, iy, 320, 34);
-        iy += 42;
-        add_edit(w.hEditKw, IDC_EDIT_KEYWORD_LIST, x + 20, iy, cw - 40, 46, true);
-        iy += 52;
+        iy += 36;
+        add_edit(w.hEditKw, IDC_EDIT_KEYWORD_LIST, x + 20, iy, cw - 40, 44, true);
+        iy += 48;
         row_label(x, iy, L"去重间隔（秒）");
         add_edit(w.hEditDedup, IDC_EDIT_DEDUP, x + cw - 20 - 88, iy + 1, 88, 32, false);
-        iy += 42;
+        iy += 38;
     } else {
         int y = 88;
         add_card(x, y, cw, 92, L"外观");
@@ -398,16 +405,18 @@ void rebuild_layout() {
         iy += 44;
 
         y = 194;
-        add_card(x, y, cw, 128, L"行为");
+        add_card(x, y, cw, 156, L"行为");
         iy = y + 38;
         row_label(x, iy, L"关闭窗口时最小化到托盘");
         add_widget(w.hCloseTray, x + cw - 20 - 46, iy + 3, 46, 28);
         iy += 40;
         row_label(x, iy, L"开机自动启动");
         add_widget(w.hAutoStart, x + cw - 20 - 46, iy + 3, 46, 28);
-        iy += 40;
+        add_label(x + 20, y + 112, cw - 40, 34,
+                  L"通过任务计划程序创建登录任务：登录即启动（不经过资源管理器启动项延迟），进程优先级高于普通启动项；不可用时自动回退注册表 Run。",
+                  11, false, g_ui.textMuted, 0, TEXT_WRAP);
 
-        y = 336;
+        y = 364;
         add_card(x, y, cw, 146, L"数据与关于");
         add_label(x + 20, y + 42, cw - 40, 20, W(config_file_utf8()), 12, false, g_ui.textSecondary, 0,
                   TEXT_SINGLE | TEXT_ELLIPSIS);
@@ -415,8 +424,8 @@ void rebuild_layout() {
         add_widget(w.hBtnOpenDir, x + 156, y + 70, 124, 34);
         add_widget(w.hBtnReset, x + 292, y + 70, 124, 34);
         add_label(x + 20, y + 116, cw - 40, 18,
-                  L"AncsBridge v1.0.0 · 原生 Win32 + WinRT 实现 · 通知仅在本机处理，不会上传任何数据", 11, false,
-                  g_ui.textMuted, 0, TEXT_SINGLE | TEXT_ELLIPSIS);
+                  L"AncsBridge v" ANCSBRIDGE_VERSION_W L" · 原生 Win32 + WinRT 实现 · 通知仅在本机处理，不会上传任何数据",
+                  11, false, g_ui.textMuted, 0, TEXT_SINGLE | TEXT_ELLIPSIS);
     }
 
     // hide everything, then position + show the ones on this page
@@ -754,6 +763,10 @@ void on_widget_changed(int id, LPARAM state) {
             break;
         case IDC_OTP_AUTOCOPY:
             c.otpAutoCopy = state != 0;
+            after_config_change();
+            break;
+        case IDC_COPY_CONTENT:
+            c.copyContentEnabled = state != 0;
             after_config_change();
             break;
         case IDC_CLOSE_TRAY:

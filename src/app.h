@@ -48,7 +48,7 @@ void app_apply_theme();
 void app_link_start();
 void app_link_stop();
 void app_link_restart();
-// Registry Run entry \HKCU\...\Run\AncsBridge
+// Autostart: Task Scheduler logon task (fallback: HKCU Run key), see autostart.h
 bool app_get_autostart();
 void app_set_autostart(bool on);
 std::wstring exe_path();

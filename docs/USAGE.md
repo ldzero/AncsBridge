@@ -1,5 +1,7 @@
 # 使用说明
 
+适用于 AncsBridge **v1.1.0**（更早版本见 [CHANGELOG.md](../CHANGELOG.md)）。
+
 ## 1. 首次配对（iPhone）
 
 1. 打开 Windows「设置 → 蓝牙和其他设备」，确保蓝牙已开启。
@@ -17,6 +19,10 @@
 - 鼠标悬停时暂停计时；离开后重新计时并自动消失。
 - 关闭按钮（×）可直接关闭；点卡片其他位置也会关闭。
 - 带验证码时底部有 **「点击复制 123456」** 按钮：点击 → 复制到剪贴板 → 显示「✓ 已复制」→ 约 0.7 秒后淡出。
+- 开启「通知内容一键复制」后：
+  - 普通通知底部显示 **「点击复制通知内容」**（整条通知的标题 + 正文）。
+  - 带验证码的通知并排显示 **「点击复制 123456」**（只复制验证码）和 **「复制全文」**（复制标题 + 正文）。
+  - 点击任一按钮后都会显示「✓ 已复制」并于约 0.7 秒后淡出关闭。
 
 ### 托盘菜单
 - 打开设置
@@ -31,7 +37,10 @@
 
 **通知**
 - 弹窗开关、停留时长（1.5–30 秒）、弹窗宽度（280–640 px）、同时最多显示条数（1–8）、显示应用名称、弹出位置
-- **验证码识别与复制**：显示复制按钮、收到验证码自动复制到剪贴板
+- **验证码与一键复制**：
+  - 自动识别验证码并显示复制按钮
+  - 收到验证码时自动复制到剪贴板
+  - 其他通知也显示一键复制按钮（对应 `popup.copyContent`，默认开启）
 - 过滤规则：应用黑/白名单（每行一个，支持 bundle id 或名称前缀、子串匹配）、关键词过滤（关闭 / 仅显示命中 / 隐藏命中）、去重间隔（0–60 秒）
 
 **通用**
@@ -54,6 +63,7 @@
 | `popup.maxVisible` | `4` | 同时最多显示的弹窗数量，1–8 |
 | `popup.position` | `bottom-right` | `bottom-right` / `bottom-left` / `top-right` / `top-left` |
 | `popup.showAppName` | `true` | 是否在卡片顶部显示应用名 |
+| `popup.copyContent` | `true` | 所有通知弹窗显示一键复制按钮（带验证码时额外提供「复制全文」；关闭后仅保留验证码复制） |
 | `otp.enabled` | `true` | 是否识别验证码并显示复制按钮 |
 | `otp.autoCopy` | `true` | 收到验证码通知时自动复制到剪贴板 |
 | `filter.appMode` | `off` | `off` / `blacklist` / `whitelist` |
@@ -89,4 +99,12 @@
 
 ## 6. 开机自启
 
-设置 → 通用 → 「开机自动启动」会写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AncsBridge`，值为当前 exe 路径；取消勾选即删除。
+设置 → 通用 → 「开机自动启动」使用**任务计划程序**在当前用户下注册一个名为 `AncsBridge` 的登录任务：
+
+- **触发方式**：当前用户登录时立即启动，不经过资源管理器 Run 启动项的延迟与限流，开机后能更早连上 iPhone。
+- **优先级**：任务优先级设为 Normal（4，任务计划程序默认是 7/Below normal）；应用以 `--autostart` 参数启动时还会把进程优先级提升为 `ABOVE_NORMAL_PRIORITY_CLASS`（日志中会记录「开机自启启动：进程优先级已提升为 ABOVE_NORMAL」）。
+- **旧版迁移**：开启时会删除旧的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AncsBridge`，避免重复启动；新版本首次启动时如果配置里 `general.autoStart=true` 会自动完成迁移。
+- **回退**：如果任务计划程序注册失败（例如受限账户/策略限制），自动回退写入注册表 `HKCU\...\Run\AncsBridge`，功能不受影响。
+- **关闭**：取消勾选会同时删除计划任务与注册表 Run 值。
+
+可在 PowerShell 中查看：`Get-ScheduledTask -TaskName AncsBridge | Format-List`；或 `schtasks /Query /TN AncsBridge`。

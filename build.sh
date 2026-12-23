@@ -10,9 +10,9 @@ OUT=build
 mkdir -p "$OUT"
 
 SRC=(src/ancs.cpp src/util.cpp src/link.cpp src/json.cpp src/config.cpp src/filter.cpp src/otp.cpp
-     src/widgets.cpp src/popup.cpp src/tray.cpp src/settings_window.cpp src/app_main.cpp)
+     src/autostart.cpp src/widgets.cpp src/popup.cpp src/tray.cpp src/settings_window.cpp src/app_main.cpp)
 LIBS=(-lwindowsapp -lole32 -lruntimeobject -lgdiplus -luser32 -lgdi32 -lshell32 -loleaut32
-      -lcomctl32 -luuid -ladvapi32 -lshlwapi -lmsimg32)
+      -lcomctl32 -luuid -ladvapi32 -lshlwapi -lmsimg32 -ltaskschd -lsecur32)
 COMMON=(-std=c++17 -municode -mwindows -DWIN32_LEAN_AND_MEAN -DUNICODE -D_UNICODE -Isrc)
 
 if [ "$MODE" = "debug" ]; then

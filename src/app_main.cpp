@@ -1,8 +1,10 @@
 // AncsBridge entry point: single instance, hidden message host, tray, link glue, message loop.
 #include "app.h"
+#include "autostart.h"
 #include "otp.h"
 #include "tray.h"
 #include "ui_theme.h"
+#include "version.h"
 #include "widgets.h"
 #include "winrt_base.h"
 #include <shellapi.h>
@@ -91,29 +93,15 @@ void app_link_restart() {
 }
 
 bool app_get_autostart() {
-    HKEY k = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ, &k) !=
-        ERROR_SUCCESS)
-        return false;
-    wchar_t buf[MAX_PATH * 2];
-    DWORD sz = sizeof(buf);
-    bool found = RegQueryValueExW(k, L"AncsBridge", nullptr, nullptr, (LPBYTE)buf, &sz) == ERROR_SUCCESS;
-    RegCloseKey(k);
-    return found;
+    return autostart_is_enabled();
 }
 
 void app_set_autostart(bool on) {
-    HKEY k = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr, 0,
-                        KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
-        return;
     if (on) {
-        std::wstring cmd = L"\"" + exe_path() + L"\"";
-        RegSetValueExW(k, L"AncsBridge", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+        autostart_enable(exe_path(), L"--autostart");
     } else {
-        RegDeleteValueW(k, L"AncsBridge");
+        autostart_disable();
     }
-    RegCloseKey(k);
 }
 
 void app_refresh_status_ui() {
@@ -151,6 +139,17 @@ void handle_notify(PhoneNotification n) {
     pc.appName = app().cfg.popupShowApp ? friendly_app_name(n.app) : "";
     std::string appName = friendly_app_name(n.app);
     pc.code = code;
+    // Full text for the one-click copy button (title / subtitle / message, without the app name).
+    std::string fullText;
+    auto append_line = [&](const std::string& s) {
+        if (s.empty()) return;
+        if (!fullText.empty()) fullText += "\n";
+        fullText += s;
+    };
+    append_line(n.title);
+    append_line(n.subtitle);
+    append_line(n.message);
+    pc.copyText = fullText;
     if (!n.title.empty()) {
         pc.title = n.title;
         std::string body;
@@ -378,6 +377,22 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         return 0;
     }
 
+    // Launched by the Task Scheduler logon task: raise CPU priority so the BLE link is ready early.
+    bool launchedByAutostart = false;
+    {
+        int argc = 0;
+        if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+            for (int i = 1; i < argc; i++) {
+                if (wcscmp(argv[i], L"--autostart") == 0) launchedByAutostart = true;
+            }
+            LocalFree(argv);
+        }
+    }
+    if (launchedByAutostart) {
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+
     AppContext& a = app();
     a.hInst = hInst;
 
@@ -407,8 +422,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     if (a.cfg.autoStart) app_set_autostart(true);
 
-    log_line("APP", fmt("AncsBridge 启动（DPI=%d，主题=%s）", g_dpi,
+    log_line("APP", fmt("AncsBridge v" ANCSBRIDGE_VERSION " 启动（DPI=%d，主题=%s）", g_dpi,
                         g_ui.dark ? "dark" : "light"));
+    if (launchedByAutostart) log_line("APP", "开机自启启动：进程优先级已提升为 ABOVE_NORMAL");
     app_link_start();
 
     MSG msg;

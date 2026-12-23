@@ -10,8 +10,9 @@ static int GetEncoderClsid(const WCHAR* format, CLSID* pClsid);
 int wmain(int argc, wchar_t** argv) {
     SetProcessDPIAware();
     if (argc < 2) return 2;
-    if (wcscmp(argv[1], L"--hwnd") == 0 && argc >= 3) {
+    if (wcscmp(argv[1], L"--hwnd") == 0 && argc >= 4) {
         HWND hwnd = (HWND)(INT_PTR)_wtoi64(argv[2]);
+        const wchar_t* outPath = argv[3];
         RECT r{};
         if (!GetWindowRect(hwnd, &r)) return 3;
         int w = r.right - r.left, h = r.bottom - r.top;
@@ -40,7 +41,7 @@ int wmain(int argc, wchar_t** argv) {
             Gdiplus::Bitmap bmp(dib, nullptr);
             CLSID png{};
             GetEncoderClsid(L"image/png", &png);
-            rc2 = (ok && bmp.Save(argv[1], &png, nullptr) == Gdiplus::Ok) ? 0 : 1;
+            rc2 = (ok && bmp.Save(outPath, &png, nullptr) == Gdiplus::Ok) ? 0 : 1;
             SelectObject(mem, old);
             DeleteObject(dib);
             DeleteDC(mem);
