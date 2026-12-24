@@ -1,6 +1,7 @@
 #include "tray.h"
 #include "app.h"
 #include "ui_theme.h"
+#include "util.h"
 #include "winrt_base.h"
 #include <shellapi.h>
 #include <algorithm>
@@ -10,7 +11,9 @@ namespace {
 
 NOTIFYICONDATAW g_nid{};
 bool g_added = false;
+bool g_lastAddFailed = false;
 HICON g_icon = nullptr;
+HWND g_host = nullptr;
 
 // Draw the app icon: blue rounded square + white bell + red badge.
 HICON make_app_icon(int size) {
@@ -91,20 +94,54 @@ HICON app_big_icon() {
     return big;
 }
 
+UINT tray_taskbar_created_msg() {
+    static const UINT msg = RegisterWindowMessageW(L"TaskbarCreated");
+    return msg;
+}
+
+bool tray_ready() { return g_added; }
+
+bool tray_ensure() {
+    if (!g_host) return false;
+    if (g_added) {
+        // After an Explorer restart the old icon no longer exists even though g_added is true.
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        g_added = false;
+    }
+    g_nid.hWnd = g_host;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    g_nid.uCallbackMessage = WM_APP_TRAY;
+    g_nid.hIcon = g_icon;
+    if (Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE) {
+        g_added = true;
+        if (g_lastAddFailed) {
+            log_line("TRAY", "托盘图标已恢复注册");
+            g_lastAddFailed = false;
+        } else {
+            log_line("TRAY", "托盘图标已注册");
+        }
+        tray_update();
+        return true;
+    }
+    if (!g_lastAddFailed) {
+        log_line("TRAY", "托盘图标注册失败（任务栏可能尚未就绪），等待自动重试 / TaskbarCreated");
+        g_lastAddFailed = true;
+    }
+    return false;
+}
+
 void tray_init(HWND host) {
     HICON icon = make_app_icon(MulDiv(32, g_dpi, 96));
     if (!icon) icon = LoadIconW(nullptr, IDI_APPLICATION);
     g_icon = icon;
+    g_host = host;
     g_nid = {};
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = host;
     g_nid.uID = 1;
-    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-    g_nid.uCallbackMessage = WM_APP_TRAY;
-    g_nid.hIcon = icon;
     wcscpy(g_nid.szTip, L"AncsBridge");
-    g_added = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
-    tray_update();
+    tray_ensure();
 }
 
 void tray_update() {
@@ -142,6 +179,7 @@ void tray_show_menu(HWND host) {
     GetCursorPos(&pt);
     SetForegroundWindow(host);
     int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, host, nullptr);
+    PostMessageW(host, WM_NULL, 0, 0); // dismiss the popup reliably on Windows 11
     DestroyMenu(m);
     if (cmd) PostMessageW(host, WM_COMMAND, (WPARAM)cmd, 0);
 }

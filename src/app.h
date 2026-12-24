@@ -63,6 +63,9 @@ void settings_sync_from_config();
 void settings_close();
 // tray.cpp
 void tray_init(HWND host);
+bool tray_ensure();
+bool tray_ready();
+UINT tray_taskbar_created_msg();
 void tray_update();
 void tray_remove();
 void tray_show_menu(HWND host);

@@ -1,6 +1,6 @@
 # 使用说明
 
-适用于 AncsBridge **v1.1.0**（更早版本见 [CHANGELOG.md](../CHANGELOG.md)）。
+适用于 AncsBridge **v1.1.1**（更早版本见 [CHANGELOG.md](../CHANGELOG.md)）。
 
 ## 1. 首次配对（iPhone）
 
@@ -90,7 +90,7 @@
 ## 5. 日志与排障
 
 - 日志：`%LOCALAPPDATA%\AncsBridge\ancsbridge.log`，设置 → 通用 → 「打开日志文件」。
-- 常见日志关键字：`[BLE]`、`[ANCS]`、`[OTP]`、`[UI]`、`[CRASH]`。
+- 常见日志关键字：`[BLE]`、`[ANCS]`、`[OTP]`、`[UI]`、`[TRAY]`、`[CRASH]`。
 - 连接不上时先看日志里的 `订阅结果：NotificationSource=… DataSource=…`（0 为成功）。
 - 若程序异常会弹窗提示并把异常信息写入日志（`[CRASH]` 行）。
 
@@ -108,3 +108,5 @@
 - **关闭**：取消勾选会同时删除计划任务与注册表 Run 值。
 
 可在 PowerShell 中查看：`Get-ScheduledTask -TaskName AncsBridge | Format-List`；或 `schtasks /Query /TN AncsBridge`。
+
+> 开机自启可能比资源管理器早启动 1–2 秒，此时托盘图标会暂时注册失败。v1.1.1 起程序会监听 `TaskbarCreated` 并自动重试（最长 60 秒），无需手动干预；若 60 秒后仍无图标，查看日志中的 `[TRAY]` 行。

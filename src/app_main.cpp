@@ -15,6 +15,12 @@
 #include <string>
 #include <vector>
 
+namespace {
+enum : UINT_PTR { TRAY_RETRY_TIMER = 3 };
+const UINT kTaskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
+ULONGLONG g_trayRetryUntil = 0;
+} // namespace
+
 AppContext& app() {
     static AppContext ctx;
     return ctx;
@@ -269,7 +275,25 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
 } // namespace
 
 LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // Explorer broadcasts this after the taskbar/tray is (re)created. Autostart can beat Explorer
+    // by a couple of seconds, so the initial NIM_ADD may fail; re-register whenever it appears.
+    if (msg == kTaskbarCreatedMsg) {
+        if (!tray_ensure()) {
+            g_trayRetryUntil = GetTickCount64() + 60000;
+            SetTimer(hwnd, TRAY_RETRY_TIMER, 2000, nullptr);
+        }
+        return 0;
+    }
     switch (msg) {
+        case WM_TIMER:
+            if (wp == TRAY_RETRY_TIMER) {
+                if (tray_ensure() || GetTickCount64() > g_trayRetryUntil) {
+                    KillTimer(hwnd, TRAY_RETRY_TIMER);
+                    if (!tray_ready()) log_line("TRAY", "托盘图标注册最终失败，请重启资源管理器或重启程序");
+                }
+                return 0;
+            }
+            break;
         case WM_APP_TRAY: {
             UINT ev = (UINT)lp;
             if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
@@ -331,6 +355,7 @@ LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_DESTROY:
+            KillTimer(hwnd, TRAY_RETRY_TIMER);
             PostQuitMessage(0);
             return 0;
     }
@@ -419,6 +444,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     widgets_register(hInst);
     a.popups.init(hInst);
     tray_init(a.hostWnd);
+    // Belt-and-braces: even if TaskbarCreated is missed, retry for up to 60 s after startup.
+    if (!tray_ready()) {
+        g_trayRetryUntil = GetTickCount64() + 60000;
+        SetTimer(a.hostWnd, TRAY_RETRY_TIMER, 2000, nullptr);
+    }
 
     if (a.cfg.autoStart) app_set_autostart(true);
 

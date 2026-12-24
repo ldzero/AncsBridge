@@ -10,6 +10,10 @@ enum : UINT {
 };
 
 void tray_init(HWND host);
+// (Re)register the tray icon; safe to call repeatedly (e.g. after TaskbarCreated).
+bool tray_ensure();
+bool tray_ready();
+UINT tray_taskbar_created_msg();
 void tray_update();
 void tray_remove();
 void tray_show_menu(HWND host);

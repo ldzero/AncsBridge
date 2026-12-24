@@ -2,7 +2,7 @@
 
 把 iPhone 的通知桥接到 Windows 桌面 —— 一个原生 Win32 + WinRT 的小工具，不需要安装 App Store 客户端，也不需要重装系统组件。
 
-当前版本：**v1.1.0**（更新内容见 [CHANGELOG.md](CHANGELOG.md)）
+当前版本：**v1.1.1**（更新内容见 [CHANGELOG.md](CHANGELOG.md)）
 
 - **原理**：Windows 电脑作为 BLE 外设（peripheral）启动 ANCS（Apple Notification Center Service）客户端会话；iPhone 作为 central 连接过来，通过 GATT 把通知推送到电脑。
 - **特性**：右下角原生自绘弹窗、验证码自动识别并复制到剪贴板、通知内容一键复制、应用/关键词过滤、去重、可配置外观、任务计划程序开机自启。
@@ -103,6 +103,10 @@ build.sh        一键构建脚本
 - 需要 iPhone 端在蓝牙里保持与本机的配对/连接。
 
 ## 更新日志
+
+### v1.1.1
+
+- **修复开机自启后托盘图标消失**：登录任务早于资源管理器启动时，`NIM_ADD` 失败不再被静默忽略；改为监听 `TaskbarCreated` 并定时重试（最长 60 秒），图标会自动恢复，并设置 `[TRAY]` 日志。
 
 ### v1.1.0
 
