@@ -4,6 +4,10 @@
 
 ## v1.1.1 — 2026-12-24
 
+### 新增
+
+- **应用程序图标**：新增 `assets/AncsBridge.ico`（16/24/32/48/64/128/256 多尺寸，与托盘图标同一设计），由 `src/AncsBridge.rc.in` 在构建时嵌入 EXE；资源管理器、任务栏、Alt+Tab 不再显示默认空白图标。同时写入 `VS_VERSION_INFO`（文件版本、产品名、描述），版本号自动取自 `src/version.h`。图标可用 `assets/make_icon.py` 重新生成。
+
 ### 修复
 
 - **开机自启后托盘图标消失**：任务计划程序登录任务可能比 `explorer.exe` 早 1–2 秒启动，此时 `Shell_NotifyIconW(NIM_ADD)` 会失败，旧版既不记录也不重试，导致托盘图标永久缺失、无法打开设置。

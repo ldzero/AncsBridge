@@ -83,7 +83,8 @@ src/            应用源码（Win32 GUI + WinRT 手写 ABI）
   popup.cpp     自绘通知弹窗
   settings_window.cpp  设置界面
   version.h     版本号
-  ...
+  AncsBridge.rc.in  图标与版本资源模板
+assets/         应用图标 AncsBridge.ico 与生成脚本 make_icon.py
 tests/          单元测试与测试 harness
 docs/           使用说明、架构与蓝牙说明
 build.sh        一键构建脚本
@@ -106,6 +107,7 @@ build.sh        一键构建脚本
 
 ### v1.1.1
 
+- **应用图标**：嵌入多尺寸 `AncsBridge.ico`（与托盘图标同一设计）及文件版本信息，EXE 在资源管理器/任务栏中显示自身图标。
 - **修复开机自启后托盘图标消失**：登录任务早于资源管理器启动时，`NIM_ADD` 失败不再被静默忽略；改为监听 `TaskbarCreated` 并定时重试（最长 60 秒），图标会自动恢复，并设置 `[TRAY]` 日志。
 
 ### v1.1.0
