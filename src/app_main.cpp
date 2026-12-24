@@ -145,17 +145,8 @@ void handle_notify(PhoneNotification n) {
     pc.appName = app().cfg.popupShowApp ? friendly_app_name(n.app) : "";
     std::string appName = friendly_app_name(n.app);
     pc.code = code;
-    // Full text for the one-click copy button (title / subtitle / message, without the app name).
-    std::string fullText;
-    auto append_line = [&](const std::string& s) {
-        if (s.empty()) return;
-        if (!fullText.empty()) fullText += "\n";
-        fullText += s;
-    };
-    append_line(n.title);
-    append_line(n.subtitle);
-    append_line(n.message);
-    pc.copyText = fullText;
+    // One-click copy payload: the popup body only (subtitle / message), without the title line.
+    pc.copyText = build_popup_copy_text(n.title, n.subtitle, n.message);
     if (!n.title.empty()) {
         pc.title = n.title;
         std::string body;

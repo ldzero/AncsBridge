@@ -23,7 +23,7 @@ struct Popup {
     int margin = 10; // shadow margin inside the window
     std::wstring app, title, body;
     std::wstring code;      // verification code (primary "copy code" button)
-    std::wstring copyText;  // full notification text ("copy all" / generic copy button)
+    std::wstring copyText;  // one-click copy payload (popup body, no title line)
     bool copiedCode = false; // briefly true after the user copied the code
     bool copiedText = false; // briefly true after the user copied the whole text
     bool codeHover = false;
@@ -520,6 +520,31 @@ void register_popup_class(HINSTANCE hInst) {
 }
 
 } // namespace
+
+// One-click copy text: what the popup shows as the body (subtitle + message), without the title line
+// (which is drawn in the bold header). Falls back to the title/subtitle only when there is no body.
+std::string build_popup_copy_text(const std::string& title, const std::string& subtitle, const std::string& message) {
+    std::string out;
+    auto append = [&](const std::string& s) {
+        if (s.empty()) return;
+        if (!out.empty()) out += "\n";
+        out += s;
+    };
+    if (!title.empty()) {
+        // Title is the header line: never copied alongside the body.
+        append(subtitle);
+        append(message);
+        if (out.empty()) out = title; // title-only notification: nothing else to copy
+    } else if (!subtitle.empty()) {
+        // Without a title, subtitle takes the header line; copy the message only.
+        append(message);
+        if (out.empty()) out = subtitle;
+    } else {
+        // Header falls back to the app name; copy the message only.
+        out = message;
+    }
+    return out;
+}
 
 // ---------------------------------------------------------------------------
 // PopupManager public API

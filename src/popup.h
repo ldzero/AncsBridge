@@ -11,8 +11,12 @@ struct PopupContent {
     std::string title;
     std::string body;
     std::string code;     // one-time verification code, empty when none detected
-    std::string copyText; // full notification text (title/body) for the one-click copy button
+    std::string copyText; // one-click copy payload: popup body only (no title line)
 };
+
+// Text placed on the clipboard by the one-click copy button: the popup body (subtitle + message),
+// never the title line. Falls back to the title/subtitle only when the notification has no body text.
+std::string build_popup_copy_text(const std::string& title, const std::string& subtitle, const std::string& message);
 
 class PopupManager {
 public:

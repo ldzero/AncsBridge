@@ -91,6 +91,21 @@ int wmain() {
         if (got != want) fail++;
     };
 
+    // 0) One-click copy text never carries the title line.
+    expect("copy: title+message skips title",
+           build_popup_copy_text("张三", "", "晚上一起吃饭吗") == "晚上一起吃饭吗", true);
+    expect("copy: title+subtitle+message",
+           build_popup_copy_text("张三", "群聊", "今晚开会") == "群聊\n今晚开会", true);
+    expect("copy: title-only falls back to title",
+           build_popup_copy_text("张三", "", "") == "张三", true);
+    expect("copy: subtitle-as-title copies message only",
+           build_popup_copy_text("", "群聊", "今晚开会") == "今晚开会", true);
+    expect("copy: subtitle-only falls back",
+           build_popup_copy_text("", "群聊", "") == "群聊", true);
+    expect("copy: message-only",
+           build_popup_copy_text("", "", "你好") == "你好", true);
+    expect("copy: all empty", build_popup_copy_text("", "", "").empty(), true);
+
     PopupManager pm;
     pm.init(GetModuleHandleW(nullptr));
     Config cfg;
@@ -109,7 +124,7 @@ int wmain() {
         c.appName = "微信";
         c.title = "张三";
         c.body = "晚上一起吃饭吗？我七点左右到，记得带上那份资料。";
-        c.copyText = "张三\n晚上一起吃饭吗？我七点左右到，记得带上那份资料。";
+        c.copyText = "晚上一起吃饭吗？我七点左右到，记得带上那份资料。";
         set_clipboard("SENTINEL");
         HWND h = show_popup(pm, c, cfg);
         expect("text-only popup created", h != nullptr, true);
@@ -119,7 +134,7 @@ int wmain() {
             int y = (r.bottom - r.top) - M - pad - rowH / 2;
             click_at(h, S(380) / 2, y);
             pump(120);
-            expect("text-only button copies full text", get_clipboard() == c.copyText, true);
+            expect("text-only button copies body text", get_clipboard() == c.copyText, true);
             expect("text-only popup closes", wait_gone(h, 2500), true);
         }
     }
@@ -133,7 +148,7 @@ int wmain() {
         c.title = "中国移动";
         c.body = "验证码 482913，5 分钟内有效，请勿泄露。";
         c.code = "482913";
-        c.copyText = "中国移动\n验证码 482913，5 分钟内有效，请勿泄露。";
+        c.copyText = "验证码 482913，5 分钟内有效，请勿泄露。";
         set_clipboard("SENTINEL");
         HWND h = show_popup(pm, c, cfg);
         expect("otp+text popup created", h != nullptr, true);
@@ -145,7 +160,7 @@ int wmain() {
             int rowRight = w - M - pad;
             click_at(h, rowRight - textW / 2, y);
             pump(120);
-            expect("right button copies full text", get_clipboard() == c.copyText, true);
+            expect("right button copies body text", get_clipboard() == c.copyText, true);
             expect("otp+text popup closes", wait_gone(h, 2500), true);
         }
     }
@@ -159,7 +174,7 @@ int wmain() {
         c.title = "中国移动";
         c.body = "验证码 482913，5 分钟内有效，请勿泄露。";
         c.code = "482913";
-        c.copyText = "中国移动\n验证码 482913，5 分钟内有效，请勿泄露。";
+        c.copyText = "验证码 482913，5 分钟内有效，请勿泄露。";
         set_clipboard("SENTINEL");
         HWND h = show_popup(pm, c, cfg);
         expect("otp popup recreated", h != nullptr, true);
@@ -185,7 +200,7 @@ int wmain() {
         c.appName = "微信";
         c.title = "李四";
         c.body = "收到，明天见。";
-        c.copyText = "李四\n收到，明天见。";
+        c.copyText = "收到，明天见。";
         set_clipboard("SENTINEL");
         HWND h = show_popup(pm, c, cfg);
         expect("disabled popup created", h != nullptr, true);
@@ -209,7 +224,7 @@ int wmain() {
         c.title = "中国移动";
         c.body = "验证码 482913，5 分钟内有效。";
         c.code = "482913";
-        c.copyText = "中国移动\n验证码 482913，5 分钟内有效。";
+        c.copyText = "验证码 482913，5 分钟内有效。";
         set_clipboard("SENTINEL");
         HWND h = show_popup(pm, c, cfg);
         expect("otp-only popup created", h != nullptr, true);
