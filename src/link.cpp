@@ -274,6 +274,7 @@ bool get_ancs_service(const std::atomic<bool>& abort, bool linkUp,
 int32_t write_cccd(const ComPtr<IGattCharacteristic>& ch, int32_t value, DWORD timeoutMs,
                    const std::atomic<bool>* stop = nullptr) {
     if (stop && stop->load()) return -1002;
+    if (!ch) return -1000;
     void* op = nullptr;
     HRESULT hr = ch->WriteClientCharacteristicConfigurationDescriptorAsync(value, &op);
     if (FAILED(hr) || !op) return -1000;
@@ -664,6 +665,10 @@ RoundResult run_round(const std::atomic<bool>& stop, const std::atomic<bool>& ab
     std::shared_ptr<InFlight> inFlight = std::make_shared<InFlight>();
     int64_t dsToken = 0, nsToken = 0;
     std::thread writer;
+    // Only call back into the iPhone's GATT objects during teardown while the link is still
+    // healthy. After a disconnect / Unreachable / timeout those COM proxies can be dead and
+    // even a void Close-CCCD write or RemoveValueChanged can fault inside the Bluetooth stack.
+    bool teardownComSafe = false;
 
     do {
         onState(LinkState::Advertising, "");
@@ -833,11 +838,12 @@ RoundResult run_round(const std::atomic<bool>& stop, const std::atomic<bool>& ab
         // BLE devices (BLE mice/keyboards) on the shared 2.4 GHz radio and can cause input lag.
         adv.stop();
         gatt.stop();
+        teardownComSafe = true;
 
         int misses = 0;
         while (!abort.load() && !stop.load()) {
             if (!sleep_stop(3000, abort)) { result = RoundResult::Stopped; break; }
-            if (shared->failed.load()) { result = RoundResult::Failed; break; }
+            if (shared->failed.load()) { teardownComSafe = false; result = RoundResult::Failed; break; }
 
             bool devConn = is_connected(dev.device);
             bool sessOk = true;
@@ -850,6 +856,7 @@ RoundResult run_round(const std::atomic<bool>& stop, const std::atomic<bool>& ab
                 misses = 0;
             } else {
                 misses++;
+                teardownComSafe = false;
                 if (misses == 1) {
                     log_line("ANCS", fmt("链路健康检查未通过：device_connected=%d gatt_session_active=%d", (int)devConn, (int)sessOk));
                 }
@@ -868,6 +875,7 @@ RoundResult run_round(const std::atomic<bool>& stop, const std::atomic<bool>& ab
                 log_line("ANCS", fmt("刷新订阅结果：DS=%d NS=%d", a, b));
                 if (abort.load()) { result = RoundResult::Stopped; break; }
                 if (a != 0 || b != 0) {
+                    teardownComSafe = false;
                     log_line("ANCS", "刷新订阅失败，重建会话");
                     result = RoundResult::Failed;
                     break;
@@ -876,21 +884,25 @@ RoundResult run_round(const std::atomic<bool>& stop, const std::atomic<bool>& ab
         }
     } while (false);
 
-    // Unified teardown. Stop the writer first, then (unless the process is exiting) explicitly
-    // unregister our WinRT event handlers so the Bluetooth stack cannot invoke freed delegates
-    // on a later round. Finally drain callbacks that were already in flight before releasing them.
+    // Unified teardown. Stop the writer first, then (while the link is still healthy and the
+    // process is not exiting) explicitly unregister our WinRT event handlers so the Bluetooth
+    // stack cannot invoke freed delegates on a later round. On a dead link we must NOT touch
+    // those COM proxies: the characteristic pointers are either null (failed before discovery)
+    // or already invalidated by Windows, and calling into them faults.
     if (shared) {
         shared->abort = true;
         shared->stopping = true;
         shared->cv.notify_all();
     }
     if (writer.joinable()) writer.join();
-    if (!stop.load()) {
-        if (nsToken) nsChar->RemoveValueChanged(nsToken);
-        if (dsToken) dsChar->RemoveValueChanged(dsToken);
-        write_cccd(dsChar, CCCD_NONE, 2000);
-        write_cccd(nsChar, CCCD_NONE, 2000);
+    if (!stop.load() && teardownComSafe) {
+        if (nsToken && nsChar) nsChar->RemoveValueChanged(nsToken);
+        if (dsToken && dsChar) dsChar->RemoveValueChanged(dsToken);
+        write_cccd(dsChar, CCCD_NONE, 2000, &stop);
+        write_cccd(nsChar, CCCD_NONE, 2000, &stop);
         if (session) session->SetMaintainConnection(false);
+    } else if (!stop.load() && (nsToken || dsToken)) {
+        log_line("ANCS", "链路已断，跳过 COM 反注册与 CCCD 关闭");
     }
     inFlight->drain();
     dsHandler.reset();

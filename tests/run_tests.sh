@@ -29,4 +29,6 @@ build_run test_popup_copy tests/test_popup_copy.cpp src/config.cpp src/json.cpp 
 build_run test_tray tests/test_tray.cpp src/tray.cpp src/util.cpp \
     -lgdiplus -luser32 -lgdi32 -lole32 -lwindowsapp -lruntimeobject -lmsimg32
 build_run test_link_cancel tests/test_link_cancel.cpp
+build_run test_link_teardown tests/test_link_teardown.cpp src/ancs.cpp src/util.cpp \
+    -lwindowsapp -lruntimeobject -lole32
 echo "All tests passed."

@@ -2,6 +2,18 @@
 
 版本号定义在 `src/version.h`；每次发版同步更新本文件、README、docs/USAGE.md 与 GitHub Release。
 
+## v1.1.4 — 2026-12-30
+
+### 修复
+
+- **iPhone 离开后重连失败时进程崩溃**：2026-12-30 10:58:59 日志中 `第 2 次取 ANCS 服务失败：状态 GattCommunicationStatus(1)` 后 3 ms 触发 `0xC0000005`，经符号化定位到 `write_cccd()`（`src/link.cpp:278`）被 `run_round()` 收尾逻辑以空 `IGattCharacteristic` 指针调用。
+  - 断链后新一轮 `run_round()` 在 `get_ancs_service()` 即失败并跳出，`dsChar` / `nsChar` 仍为空；旧收尾逻辑无条件执行 `write_cccd(dsChar, CCCD_NONE, 2000)`，在 `ch->WriteClientCharacteristicConfigurationDescriptorAsync()` 处解引用空指针崩溃。
+  - `write_cccd()` 增加空指针保护；收尾时仅在链路仍健康的情况下访问 iPhone 的 WinRT COM 对象（`RemoveValueChanged` / 关闭 CCCD / 取消 `IGattSession` 保活），链路已断时只排空在途回调并释放委托，避免访问已失效的蓝牙栈代理（同时也是旧版 `Windows.Devices.Bluetooth.dll +0x57312` 崩溃的诱因）。
+
+### 验证
+
+- 新增 `tests/test_link_teardown.cpp`：覆盖空 `IGattCharacteristic` 调用 `write_cccd()` 不崩溃、停止标志优先级；全量单元测试通过。
+
 ## v1.1.3 — 2026-12-30
 
 ### 修复
