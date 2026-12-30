@@ -1,6 +1,6 @@
 # 使用说明
 
-适用于 AncsBridge **v1.1.2**（更早版本见 [CHANGELOG.md](../CHANGELOG.md)）。
+适用于 AncsBridge **v1.1.3**（更早版本见 [CHANGELOG.md](../CHANGELOG.md)）。
 
 ## 1. 首次配对（iPhone）
 

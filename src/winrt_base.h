@@ -203,9 +203,10 @@ inline HRESULT act_instance(const wchar_t* cls, const GUID& iid, void** out) {
 }
 
 // Await an IAsyncOperation: poll IAsyncInfo::Status, then GetResults.
-// Consumes (releases) rawOp.
+// Consumes (releases) rawOp. When stop is signalled, cancel the operation and return promptly
+// instead of waiting out the full timeout (critical for keeping the UI responsive on restart).
 template <typename T>
-HRESULT await_op(void* rawOp, DWORD timeoutMs, T* outResult) {
+HRESULT await_op(void* rawOp, DWORD timeoutMs, T* outResult, const std::atomic<bool>* stop = nullptr) {
     if (!rawOp) return E_POINTER;
     RtUnknown* unk = (RtUnknown*)rawOp;
     RtAsyncInfo* info = nullptr;
@@ -216,7 +217,13 @@ HRESULT await_op(void* rawOp, DWORD timeoutMs, T* outResult) {
         for (;;) {
             hr = info->Status(&status);
             if (FAILED(hr) || status != 0) break; // 0 = Started
+            if (stop && stop->load()) {
+                info->Cancel();
+                hr = HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+                break;
+            }
             if (GetTickCount() - start > timeoutMs) {
+                info->Cancel();
                 hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
                 break;
             }

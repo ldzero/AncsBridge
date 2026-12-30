@@ -89,13 +89,18 @@ void app_link_start() {
 
 void app_link_stop() {
     if (!app().linkStarted) return;
-    app().link.stop();
+    // Non-blocking: never join the BLE thread from the UI message loop.
+    app().link.request_stop();
     app().linkStarted = false;
 }
 
 void app_link_restart() {
-    app_link_stop();
-    app_link_start();
+    if (!app().linkStarted) {
+        app_link_start();
+        return;
+    }
+    // Non-blocking: the supervisor thread finishes teardown and starts a fresh round.
+    app().link.request_restart();
 }
 
 bool app_get_autostart() {
@@ -455,7 +460,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
 
     // cleanup (order matters: GDI+ objects before GdiplusShutdown)
-    app_link_stop();
+    app().link.shutdown();
     settings_close();
     tray_remove();
     a.popups.shutdown();

@@ -2,6 +2,20 @@
 
 版本号定义在 `src/version.h`；每次发版同步更新本文件、README、docs/USAGE.md 与 GitHub Release。
 
+## v1.1.3 — 2026-12-30
+
+### 修复
+
+- **断链重连时点击界面导致卡住或崩溃**：
+  - 此前设置/托盘中的「重新连接」「重新加载配置」「恢复默认设置」「退出」会由 UI 线程同步 `join()` 蓝牙链路线程，而断链时后台 `get_ancs_service()` 会连续 8 次重试（每次 8 秒异步等待 + 5 秒休眠，且完全不检查停止标志），最长约 104 秒不返回，期间整个窗口无响应。
+  - 链路线程改为请求式停止/重启：UI 只投递 `request_stop()` / `request_restart()`，由后台自行完成收尾并进入下一轮；仅进程退出时才做有限等待。
+  - `await_op()` 增加停止信号，所有 WinRT 异步等待（设备枚举、ANCS 服务获取、CCCD 订阅、GATT 广播）均可在 50 ms 内取消；断链（`connected=0`）时 ANCS 服务重试由 8 次降为 2 次，避免无意义的 100 秒空转。
+  - 区分「链路重启」与「进程退出」的清理：重启时完整反注册 `ValueChanged`、关闭 CCCD、取消 `IGattSession` 保活，并等待在途 WinRT 回调排空后再释放委托对象，避免 Windows 蓝牙栈回调已释放的 `DelegateBase`（`Windows.Devices.Bluetooth.dll` 内 `0xC0000005`）。
+
+### 验证
+
+- 新增 `tests/test_link_cancel.cpp`：验证 `await_op()` 在停止信号下返回取消 HRESULT、调用 `IAsyncInfo::Cancel()` 且响应在 1 秒内完成，同时覆盖原有超时路径；全量单元测试通过。
+
 ## v1.1.2 — 2026-12-24
 
 ### 修复

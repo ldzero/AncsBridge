@@ -26,7 +26,11 @@ public:
     AncsLink& operator=(const AncsLink&) = delete;
 
     void start(StateCb onState, NotifCb onNotif);
-    void stop();
+    // Non-blocking requests: safe to call from the UI thread while the link is mid-handshake.
+    void request_stop();
+    void request_restart();
+    // Blocking shutdown for process exit only; waits briefly for the supervisor thread to unwind.
+    void shutdown();
     void set_options(int reconnectDelayMs, bool autoReconnect);
     bool running() const { return running_.load(); }
 
@@ -35,7 +39,9 @@ private:
     void emit(LinkState s, const std::string& detail = "");
 
     std::thread thread_;
-    std::atomic<bool> stop_{false};
+    std::atomic<bool> stop_{false};     // process is shutting down (skip COM teardown)
+    std::atomic<bool> abort_{false};    // abort the current connection round promptly
+    std::atomic<bool> restart_{false};  // user requested a full reconnect after teardown
     std::atomic<bool> running_{false};
     std::atomic<int> reconnectDelayMs_{2000};
     std::atomic<bool> autoReconnect_{true};

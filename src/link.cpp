@@ -37,6 +37,32 @@ bool sleep_stop(DWORD ms, const std::atomic<bool>& stop) {
     }
 }
 
+// Tracks WinRT callbacks currently executing inside our delegates. Before a delegate object is
+// destroyed we must wait for in-flight invocations to leave: the Bluetooth stack may otherwise
+// call into a freed object (0xC0000005 inside Windows.Devices.Bluetooth.dll).
+struct InFlight {
+    std::mutex m;
+    std::condition_variable cv;
+    std::atomic<int> count{0};
+    void enter() { ++count; }
+    void leave() {
+        if (--count == 0) {
+            std::lock_guard<std::mutex> lk(m);
+            cv.notify_all();
+        }
+    }
+    void drain() {
+        std::unique_lock<std::mutex> lk(m);
+        cv.wait(lk, [&] { return count.load() == 0; });
+    }
+};
+
+struct InFlightGuard {
+    std::shared_ptr<InFlight> f;
+    explicit InFlightGuard(std::shared_ptr<InFlight> p) : f(std::move(p)) { if (f) f->enter(); }
+    ~InFlightGuard() { if (f) f->leave(); }
+};
+
 struct Discovered {
     ComPtr<IBluetoothLEDevice> device;
     std::string id;
@@ -79,7 +105,7 @@ bool find_devices(const std::atomic<bool>& stop, std::vector<Discovered>& out, D
             void* op = nullptr;
             hr = diStatics->FindAllAsyncAqsFilter((void*)sel, &op);
             void* vecRaw = nullptr;
-            if (SUCCEEDED(hr) && op) hr = await_op(op, 8000, &vecRaw);
+            if (SUCCEEDED(hr) && op) hr = await_op(op, 8000, &vecRaw, &stop);
 
             if (SUCCEEDED(hr) && vecRaw) {
                 auto* vec = (IVectorView<void*>*)vecRaw;
@@ -88,7 +114,7 @@ bool find_devices(const std::atomic<bool>& stop, std::vector<Discovered>& out, D
                 ComPtr<IBluetoothLEDeviceStatics> devStatics;
                 act_factory(L"Windows.Devices.Bluetooth.BluetoothLEDevice",
                             IID_IBluetoothLEDeviceStatics, devStatics.put());
-                for (uint32_t i = 0; i < count && devStatics; i++) {
+                for (uint32_t i = 0; i < count && devStatics && !stop.load(); i++) {
                     void* diRaw = nullptr;
                     if (FAILED(vec->GetAt(i, &diRaw)) || !diRaw) continue;
                     HSTRING idH = nullptr;
@@ -98,7 +124,7 @@ bool find_devices(const std::atomic<bool>& stop, std::vector<Discovered>& out, D
                         h2 = devStatics->FromIdAsync((void*)idH, &op2);
                         WindowsDeleteString(idH);
                         void* devRaw = nullptr;
-                        if (SUCCEEDED(h2) && op2) h2 = await_op(op2, 8000, &devRaw);
+                        if (SUCCEEDED(h2) && op2) h2 = await_op(op2, 8000, &devRaw, &stop);
                         if (SUCCEEDED(h2) && devRaw) {
                             ComPtr<IBluetoothLEDevice> dev;
                             ((RtUnknown*)devRaw)->QueryInterface(&IID_IBluetoothLEDevice, (void**)dev.put());
@@ -175,13 +201,18 @@ bool first_characteristic(const ComPtr<IGattDeviceService>& service, const GUID&
     return ok;
 }
 
-bool get_ancs_service(const ComPtr<IBluetoothLEDevice3>& dev3, ComPtr<IGattDeviceService>& out) {
+bool get_ancs_service(const std::atomic<bool>& abort, bool linkUp,
+                      const ComPtr<IBluetoothLEDevice3>& dev3, ComPtr<IGattDeviceService>& out) {
     std::string lastError = "（还没试过）";
-    for (int attempt = 1; attempt <= 8; attempt++) {
+    // When the BLE link itself reports disconnected, polling GATT repeatedly cannot succeed;
+    // fail fast and let the outer loop re-advertise instead of wasting ~100 s per round.
+    int maxAttempts = linkUp ? 8 : 2;
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (abort.load()) { log_line("BLE", "中止取 ANCS 服务重试"); return false; }
         void* op = nullptr;
         HRESULT hr = dev3->GetGattServicesForUuidWithCacheModeAsync(GUID_ANCS_SERVICE, /*Uncached*/1, &op);
         void* resRaw = nullptr;
-        if (SUCCEEDED(hr) && op) hr = await_op(op, 8000, &resRaw);
+        if (SUCCEEDED(hr) && op) hr = await_op(op, 8000, &resRaw, &abort);
         else lastError = "调用失败 " + hr_str(hr);
 
         if (SUCCEEDED(hr) && resRaw) {
@@ -228,19 +259,26 @@ bool get_ancs_service(const ComPtr<IBluetoothLEDevice3>& dev3, ComPtr<IGattDevic
         } else if (lastError == "（还没试过）" || lastError.find("调用失败") == std::string::npos) {
             lastError = "异步超时或失败 " + hr_str(hr);
         }
-        log_line("BLE", fmt("第 %d 次取 ANCS 服务失败：%s；5s 后重试", attempt, lastError.c_str()));
-        Sleep(5000);
+        if (abort.load()) { log_line("BLE", "中止取 ANCS 服务重试"); return false; }
+        if (attempt < maxAttempts) {
+            log_line("BLE", fmt("第 %d 次取 ANCS 服务失败：%s；5s 后重试", attempt, lastError.c_str()));
+            if (!sleep_stop(5000, abort)) { log_line("BLE", "中止取 ANCS 服务重试"); return false; }
+        } else {
+            log_line("BLE", fmt("第 %d 次取 ANCS 服务失败：%s", attempt, lastError.c_str()));
+        }
     }
     return false;
 }
 
 // --------------------------- write / subscribe ---------------------------
-int32_t write_cccd(const ComPtr<IGattCharacteristic>& ch, int32_t value, DWORD timeoutMs) {
+int32_t write_cccd(const ComPtr<IGattCharacteristic>& ch, int32_t value, DWORD timeoutMs,
+                   const std::atomic<bool>* stop = nullptr) {
+    if (stop && stop->load()) return -1002;
     void* op = nullptr;
     HRESULT hr = ch->WriteClientCharacteristicConfigurationDescriptorAsync(value, &op);
     if (FAILED(hr) || !op) return -1000;
     int32_t status = -1001;
-    hr = await_op(op, timeoutMs, &status);
+    hr = await_op(op, timeoutMs, &status, stop);
     return SUCCEEDED(hr) ? status : -1001;
 }
 
@@ -250,10 +288,10 @@ struct GattServerHost {
     ComPtr<IGattServiceProviderAdvertisingParameters> advParams;
     ComPtr<IGattLocalCharacteristic> characteristic;
     ComPtr<DelegateBase> readHandler;
+    std::shared_ptr<InFlight> readInFlight = std::make_shared<InFlight>();
     int64_t readToken = 0;
-    std::atomic<bool>* stopFlag = nullptr;
 
-    bool start() {
+    bool start(const std::atomic<bool>& abort) {
         log_line("GATT", "开始创建 presence GATT 服务…");
         ComPtr<IGattServiceProviderStatics> statics;
         HRESULT hr = act_factory(L"Windows.Devices.Bluetooth.GenericAttributeProfile.GattServiceProvider",
@@ -310,7 +348,7 @@ struct GattServerHost {
         ((RtUnknown*)paramsRaw)->Release();
         if (FAILED(hr) || !op2) { log_line("GATT", "CreateCharacteristicAsync 失败 " + hr_str(hr)); return false; }
         void* cResRaw = nullptr;
-        hr = await_op(op2, 8000, &cResRaw);
+        hr = await_op(op2, 8000, &cResRaw, &abort);
         if (FAILED(hr) || !cResRaw) { log_line("GATT", "CreateCharacteristicAsync 超时/失败 " + hr_str(hr)); return false; }
         ComPtr<IGattLocalCharacteristicResult> cres;
         ((RtUnknown*)cResRaw)->QueryInterface(&IID_IGattLocalCharacteristicResult, (void**)cres.put());
@@ -331,8 +369,9 @@ struct GattServerHost {
 
         // read handler
         static const char kPresenceValue[] = "AncsBridge";
-        std::atomic<bool>* stopFlag = this->stopFlag;
-        readHandler = ComPtr<DelegateBase>(new DelegateBase([stopFlag](void*, void* argsRaw) -> HRESULT {
+        auto readInFlight = this->readInFlight;
+        readHandler = ComPtr<DelegateBase>(new DelegateBase([readInFlight](void*, void* argsRaw) -> HRESULT {
+            InFlightGuard guard(readInFlight);
             auto* args = (IGattReadRequestedEventArgs*)argsRaw;
             if (!args) return S_OK;
             void* defRaw = nullptr;
@@ -380,8 +419,8 @@ struct GattServerHost {
         return true;
     }
 
-    bool ensure_advertising() {
-        for (int attempt = 1; attempt <= 5; attempt++) {
+    bool ensure_advertising(const std::atomic<bool>& abort) {
+        for (int attempt = 1; attempt <= 5 && !abort.load(); attempt++) {
             int32_t st = -1;
             provider->AdvertisementStatus(&st);
             if (st == GATT_ADVERTISEMENT_STARTED) {
@@ -391,8 +430,9 @@ struct GattServerHost {
             log_line("GATT", fmt("GATT 广播当前为 GattServiceProviderAdvertisementStatus(%d)，第 %d 次重试…", st, attempt));
             provider->StopAdvertising();
             provider->StartAdvertisingWithParameters((void*)advParams.get());
-            Sleep(700);
+            if (!sleep_stop(700, abort)) return false;
         }
+        if (abort.load()) return false;
         int32_t st = -1;
         provider->AdvertisementStatus(&st);
         return st == GATT_ADVERTISEMENT_STARTED;
@@ -411,6 +451,9 @@ struct GattServerHost {
             readToken = 0;
         }
         if (provider) provider->StopAdvertising();
+        // Wait for any callback already dispatched into our delegate before releasing it.
+        readInFlight->drain();
+        readHandler.reset();
         characteristic.reset();
         advParams.reset();
         provider.reset();
@@ -507,6 +550,7 @@ struct SharedState {
     bool hasPending = false;
     uint32_t pendingUid = 0;
     bool responseReady = false;
+    std::atomic<bool> abort{false};
     std::atomic<uint64_t> events{0};
     std::atomic<DWORD> lastActivity{0};
 };
@@ -556,7 +600,7 @@ void writer_main(std::shared_ptr<SharedState> sh, ComPtr<IGattCharacteristic> cp
                 continue;
             }
             void* resRaw = nullptr;
-            hr = await_op(op, 5000, &resRaw);
+            hr = await_op(op, 5000, &resRaw, &sh->abort);
             if (FAILED(hr)) {
                 log_line("ANCS", "Control Point 写入超时/异常 " + hr_str(hr));
                 if (hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT)) { sh->failed = true; quit = true; }
@@ -601,72 +645,70 @@ void writer_main(std::shared_ptr<SharedState> sh, ComPtr<IGattCharacteristic> cp
 // --------------------------- one connection round ---------------------------
 enum class RoundResult { Stopped, Disconnected, Failed };
 
-RoundResult run_round(const std::atomic<bool>& stop,
+RoundResult run_round(const std::atomic<bool>& stop, const std::atomic<bool>& abort,
                       const AncsLink::StateCb& onState,
                       const AncsLink::NotifCb& onNotif) {
-    onState(LinkState::Advertising, "");
+    RoundResult result = RoundResult::Failed;
+    std::string errMsg;
+    auto fail = [&](const std::string& msg) {
+        errMsg = msg;
+        result = RoundResult::Failed;
+    };
+
     GattServerHost gatt;
-    gatt.stopFlag = const_cast<std::atomic<bool>*>(&stop);
-    if (!gatt.start()) {
-        onState(LinkState::Error, "GATT 服务端启动失败");
-        return RoundResult::Failed;
-    }
     AncsAdvertiser adv;
-    if (!adv.start()) {
-        onState(LinkState::Error, "ANCS 广播启动失败");
-        gatt.stop();
-        return RoundResult::Failed;
-    }
-    if (!gatt.ensure_advertising()) {
-        onState(LinkState::Error, "GATT 广播未能启动（本机不可连接）");
-        adv.stop();
-        gatt.stop();
-        return RoundResult::Failed;
-    }
-
-    onState(LinkState::WaitingForDevice, "");
-    std::vector<Discovered> devices;
-    if (!find_devices(stop, devices, 180000)) {
-        adv.stop();
-        gatt.stop();
-        if (stop.load()) return RoundResult::Stopped;
-        onState(LinkState::Error, "找不到暴露 ANCS 服务的设备（请先在 iPhone 蓝牙里配对这台电脑）");
-        return RoundResult::Failed;
-    }
-    if (stop.load()) { adv.stop(); gatt.stop(); return RoundResult::Stopped; }
-
-    Discovered dev = std::move(devices[0]);
-    log_line("BLE", fmt("选定设备：%s（%s）", dev.name.c_str(), dev.id.c_str()));
-    onState(LinkState::Connecting, dev.name);
-
-    wait_for_connection(dev.device, 5000, stop);
-    if (!sleep_stop(1500, stop)) { adv.stop(); gatt.stop(); return RoundResult::Stopped; }
-
-    onState(LinkState::Subscribing, "正在打开 ANCS 会话");
-    ComPtr<IBluetoothLEDevice3> dev3;
-    dev.device.as(IID_IBluetoothLEDevice3, dev3);
-    if (!dev3) {
-        log_line("BLE", "QI IBluetoothLEDevice3 失败");
-        adv.stop(); gatt.stop();
-        return RoundResult::Failed;
-    }
-    ComPtr<IGattDeviceService> service;
-    if (!get_ancs_service(dev3, service)) {
-        onState(LinkState::Error, "取不到 ANCS 服务（GattCommunicationStatus=Unreachable）");
-        adv.stop(); gatt.stop();
-        return RoundResult::Failed;
-    }
-
+    ComPtr<DelegateBase> dsHandler, nsHandler;
     ComPtr<IGattCharacteristic> nsChar, cpChar, dsChar;
-    if (!first_characteristic(service, GUID_ANCS_NOTIFICATION_SOURCE, nsChar) ||
-        !first_characteristic(service, GUID_ANCS_CONTROL_POINT, cpChar) ||
-        !first_characteristic(service, GUID_ANCS_DATA_SOURCE, dsChar)) {
-        onState(LinkState::Error, "ANCS 特征不完整");
-        adv.stop(); gatt.stop();
-        return RoundResult::Failed;
-    }
-
     ComPtr<IGattSession> session;
+    std::shared_ptr<SharedState> shared;
+    std::shared_ptr<InFlight> inFlight = std::make_shared<InFlight>();
+    int64_t dsToken = 0, nsToken = 0;
+    std::thread writer;
+
+    do {
+        onState(LinkState::Advertising, "");
+        if (!gatt.start(abort)) { fail("GATT 服务端启动失败"); break; }
+        if (!adv.start()) { fail("ANCS 广播启动失败"); break; }
+        if (!gatt.ensure_advertising(abort)) { fail("GATT 广播未能启动（本机不可连接）"); break; }
+
+        onState(LinkState::WaitingForDevice, "");
+        std::vector<Discovered> devices;
+        if (!find_devices(abort, devices, 180000)) {
+            if (abort.load()) { result = RoundResult::Stopped; break; }
+            fail("找不到暴露 ANCS 服务的设备（请先在 iPhone 蓝牙里配对这台电脑）");
+            break;
+        }
+        if (abort.load()) { result = RoundResult::Stopped; break; }
+
+        Discovered dev = std::move(devices[0]);
+        log_line("BLE", fmt("选定设备：%s（%s）", dev.name.c_str(), dev.id.c_str()));
+        onState(LinkState::Connecting, dev.name);
+
+        wait_for_connection(dev.device, 5000, abort);
+        if (!sleep_stop(1500, abort)) { result = RoundResult::Stopped; break; }
+
+        onState(LinkState::Subscribing, "正在打开 ANCS 会话");
+        ComPtr<IBluetoothLEDevice3> dev3;
+        dev.device.as(IID_IBluetoothLEDevice3, dev3);
+        if (!dev3) {
+            log_line("BLE", "QI IBluetoothLEDevice3 失败");
+            fail("打开 ANCS 设备失败");
+            break;
+        }
+        ComPtr<IGattDeviceService> service;
+        if (!get_ancs_service(abort, is_connected(dev.device), dev3, service)) {
+            if (abort.load()) { result = RoundResult::Stopped; break; }
+            fail("取不到 ANCS 服务（请检查 iPhone 蓝牙连接）");
+            break;
+        }
+
+        if (!first_characteristic(service, GUID_ANCS_NOTIFICATION_SOURCE, nsChar) ||
+            !first_characteristic(service, GUID_ANCS_CONTROL_POINT, cpChar) ||
+            !first_characteristic(service, GUID_ANCS_DATA_SOURCE, dsChar)) {
+            fail("ANCS 特征不完整");
+            break;
+        }
+
     {
         ComPtr<IGattDeviceService3> svc3;
         service.as(IID_IGattDeviceService3, svc3);
@@ -680,10 +722,12 @@ RoundResult run_round(const std::atomic<bool>& stop,
         }
     }
 
-    auto shared = std::make_shared<SharedState>();
-    shared->lastActivity = GetTickCount();
+        shared = std::make_shared<SharedState>();
+        shared->lastActivity = GetTickCount();
 
-    ComPtr<DelegateBase> dsHandler(new DelegateBase([shared, onNotif](void*, void* argsRaw) -> HRESULT {
+        dsHandler = ComPtr<DelegateBase>(new DelegateBase([shared, onNotif, inFlight, &abort](void*, void* argsRaw) -> HRESULT {
+        InFlightGuard guard(inFlight);
+        if (abort.load()) return S_OK;
         auto* args = (IGattValueChangedEventArgs*)argsRaw;
         if (!args) return S_OK;
         void* valRaw = nullptr;
@@ -733,7 +777,9 @@ RoundResult run_round(const std::atomic<bool>& stop,
         return S_OK;
     }));
 
-    ComPtr<DelegateBase> nsHandler(new DelegateBase([shared](void*, void* argsRaw) -> HRESULT {
+        nsHandler = ComPtr<DelegateBase>(new DelegateBase([shared, inFlight, &abort](void*, void* argsRaw) -> HRESULT {
+        InFlightGuard guard(inFlight);
+        if (abort.load()) return S_OK;
         auto* args = (IGattValueChangedEventArgs*)argsRaw;
         if (!args) return S_OK;
         void* valRaw = nullptr;
@@ -761,92 +807,84 @@ RoundResult run_round(const std::atomic<bool>& stop,
         return S_OK;
     }));
 
-    int64_t dsToken = 0, nsToken = 0;
-    HRESULT hrDsReg = dsChar->ValueChanged((void*)dsHandler.get(), &dsToken);
-    HRESULT hrNsReg = nsChar->ValueChanged((void*)nsHandler.get(), &nsToken);
-    if (FAILED(hrDsReg) || FAILED(hrNsReg)) {
-        log_line("ANCS", fmt("注册 ValueChanged 失败：DS=%s NS=%s", hr_str(hrDsReg).c_str(), hr_str(hrNsReg).c_str()));
-        if (dsToken) dsChar->RemoveValueChanged(dsToken);
-        if (nsToken) nsChar->RemoveValueChanged(nsToken);
-        if (session) session->SetMaintainConnection(false);
+        HRESULT hrDsReg = dsChar->ValueChanged((void*)dsHandler.get(), &dsToken);
+        HRESULT hrNsReg = nsChar->ValueChanged((void*)nsHandler.get(), &nsToken);
+        if (FAILED(hrDsReg) || FAILED(hrNsReg)) {
+            log_line("ANCS", fmt("注册 ValueChanged 失败：DS=%s NS=%s", hr_str(hrDsReg).c_str(), hr_str(hrNsReg).c_str()));
+            fail("注册 ANCS 事件失败");
+            break;
+        }
+
+        // subscribe order matters: Data Source first, then Notification Source
+        int32_t dsStatus = write_cccd(dsChar, CCCD_NOTIFY, 8000, &abort);
+        int32_t nsStatus = write_cccd(nsChar, CCCD_NOTIFY, 8000, &abort);
+        log_line("ANCS", fmt("订阅结果：NotificationSource=%d DataSource=%d", nsStatus, dsStatus));
+        if (abort.load()) { result = RoundResult::Stopped; break; }
+        if (dsStatus != 0 || nsStatus != 0) {
+            fail(fmt("订阅 ANCS 失败（NS=%d DS=%d）", nsStatus, dsStatus));
+            break;
+        }
+
+        writer = std::thread(writer_main, shared, cpChar);
+        onState(LinkState::Subscribed, "");
+        log_line("ANCS", "ANCS 已订阅，开始收通知");
+        // The iPhone is connected now: tear down the ANCS advertiser and the presence GATT
+        // service provider entirely. Keeping them alive for the whole session competes with other
+        // BLE devices (BLE mice/keyboards) on the shared 2.4 GHz radio and can cause input lag.
         adv.stop();
         gatt.stop();
-        onState(LinkState::Error, "注册 ANCS 事件失败");
-        return RoundResult::Failed;
-    }
 
-    // subscribe order matters: Data Source first, then Notification Source
-    int32_t dsStatus = write_cccd(dsChar, CCCD_NOTIFY, 8000);
-    int32_t nsStatus = write_cccd(nsChar, CCCD_NOTIFY, 8000);
-    log_line("ANCS", fmt("订阅结果：NotificationSource=%d DataSource=%d", nsStatus, dsStatus));
-    if (dsStatus != 0 || nsStatus != 0) {
-        if (nsToken) nsChar->RemoveValueChanged(nsToken);
-        if (dsToken) dsChar->RemoveValueChanged(dsToken);
-        if (session) session->SetMaintainConnection(false);
-        adv.stop();
-        gatt.stop();
-        onState(LinkState::Error, fmt("订阅 ANCS 失败（NS=%d DS=%d）", nsStatus, dsStatus));
-        return RoundResult::Failed;
-    }
+        int misses = 0;
+        while (!abort.load() && !stop.load()) {
+            if (!sleep_stop(3000, abort)) { result = RoundResult::Stopped; break; }
+            if (shared->failed.load()) { result = RoundResult::Failed; break; }
 
-    std::thread writer(writer_main, shared, cpChar);
-    onState(LinkState::Subscribed, "");
-    log_line("ANCS", "ANCS 已订阅，开始收通知");
-    // The iPhone is connected now: tear down the ANCS advertiser and the presence GATT
-    // service provider entirely. Keeping them alive for the whole session competes with other
-    // BLE devices (BLE mice/keyboards) on the shared 2.4 GHz radio and can cause input lag.
-    // They are restarted by the next round when the link drops.
-    adv.stop();
-    gatt.stop();
-
-    RoundResult result = RoundResult::Failed;
-    int misses = 0;
-    while (!stop.load()) {
-        Sleep(3000);
-        if (stop.load()) { result = RoundResult::Stopped; break; }
-        if (shared->failed.load()) { result = RoundResult::Failed; break; }
-
-        bool devConn = is_connected(dev.device);
-        bool sessOk = true;
-        if (session) {
-            int32_t sst = -1;
-            session->SessionStatus(&sst);
-            sessOk = (sst == SESSION_STATUS_ACTIVE);
-        }
-        if (devConn && sessOk) {
-            misses = 0;
-        } else {
-            misses++;
-            if (misses == 1) {
-                log_line("ANCS", fmt("链路健康检查未通过：device_connected=%d gatt_session_active=%d", (int)devConn, (int)sessOk));
+            bool devConn = is_connected(dev.device);
+            bool sessOk = true;
+            if (session) {
+                int32_t sst = -1;
+                session->SessionStatus(&sst);
+                sessOk = (sst == SESSION_STATUS_ACTIVE);
             }
-            if (misses >= 5) {
-                log_line("ANCS", "链路断开，准备重连");
-                result = RoundResult::Disconnected;
-                break;
+            if (devConn && sessOk) {
+                misses = 0;
+            } else {
+                misses++;
+                if (misses == 1) {
+                    log_line("ANCS", fmt("链路健康检查未通过：device_connected=%d gatt_session_active=%d", (int)devConn, (int)sessOk));
+                }
+                if (misses >= 5) {
+                    log_line("ANCS", "链路断开，准备重连");
+                    result = RoundResult::Disconnected;
+                    break;
+                }
+            }
+            DWORD idle = GetTickCount() - shared->lastActivity.load();
+            if (idle >= 300000) {
+                shared->lastActivity = GetTickCount();
+                log_line("ANCS", "ANCS 静默五分钟，检查并刷新通知订阅");
+                int32_t a = write_cccd(dsChar, CCCD_NOTIFY, 8000, &abort);
+                int32_t b = write_cccd(nsChar, CCCD_NOTIFY, 8000, &abort);
+                log_line("ANCS", fmt("刷新订阅结果：DS=%d NS=%d", a, b));
+                if (abort.load()) { result = RoundResult::Stopped; break; }
+                if (a != 0 || b != 0) {
+                    log_line("ANCS", "刷新订阅失败，重建会话");
+                    result = RoundResult::Failed;
+                    break;
+                }
             }
         }
-        DWORD idle = GetTickCount() - shared->lastActivity.load();
-        if (idle >= 300000) {
-            shared->lastActivity = GetTickCount();
-            log_line("ANCS", "ANCS 静默五分钟，检查并刷新通知订阅");
-            int32_t a = write_cccd(dsChar, CCCD_NOTIFY, 8000);
-            int32_t b = write_cccd(nsChar, CCCD_NOTIFY, 8000);
-            log_line("ANCS", fmt("刷新订阅结果：DS=%d NS=%d", a, b));
-            if (a != 0 || b != 0) {
-                log_line("ANCS", "刷新订阅失败，重建会话");
-                result = RoundResult::Failed;
-                break;
-            }
-        }
-    }
+    } while (false);
 
-    shared->stopping = true;
-    shared->cv.notify_all();
+    // Unified teardown. Stop the writer first, then (unless the process is exiting) explicitly
+    // unregister our WinRT event handlers so the Bluetooth stack cannot invoke freed delegates
+    // on a later round. Finally drain callbacks that were already in flight before releasing them.
+    if (shared) {
+        shared->abort = true;
+        shared->stopping = true;
+        shared->cv.notify_all();
+    }
     if (writer.joinable()) writer.join();
-    // Only unregister/touch COM objects when this is NOT a stop-driven teardown. During stop()
-    // the process may be exiting, and calling back into the Bluetooth stack from a dying
-    // thread can crash inside Windows.Devices.Bluetooth.dll.
     if (!stop.load()) {
         if (nsToken) nsChar->RemoveValueChanged(nsToken);
         if (dsToken) dsChar->RemoveValueChanged(dsToken);
@@ -854,8 +892,12 @@ RoundResult run_round(const std::atomic<bool>& stop,
         write_cccd(nsChar, CCCD_NONE, 2000);
         if (session) session->SetMaintainConnection(false);
     }
+    inFlight->drain();
+    dsHandler.reset();
+    nsHandler.reset();
     adv.stop();
     gatt.stop();
+    if (!errMsg.empty() && !abort.load() && !stop.load()) onState(LinkState::Error, errMsg);
     log_line("ANCS", fmt("ANCS 会话结束（result=%d）", (int)result));
     return result;
 }
@@ -878,19 +920,38 @@ const wchar_t* link_state_name(LinkState state) {
 }
 
 AncsLink::~AncsLink() {
-    stop();
+    shutdown();
 }
 
 void AncsLink::start(StateCb onState, NotifCb onNotif) {
-    if (running_.exchange(true)) return;
+    if (running_.exchange(true)) {
+        // Already running: treat as a restart request instead of spawning a second thread.
+        abort_ = true;
+        restart_ = true;
+        return;
+    }
     stop_ = false;
+    abort_ = false;
+    restart_ = false;
     onState_ = std::move(onState);
     onNotif_ = std::move(onNotif);
     thread_ = std::thread([this] { run(); });
 }
 
-void AncsLink::stop() {
+void AncsLink::request_stop() {
     stop_ = true;
+    abort_ = true;
+}
+
+void AncsLink::request_restart() {
+    if (!running_.load()) return;
+    abort_ = true;
+    restart_ = true;
+}
+
+void AncsLink::shutdown() {
+    stop_ = true;
+    abort_ = true;
     if (thread_.joinable()) thread_.join();
     running_ = false;
 }
@@ -910,17 +971,27 @@ void AncsLink::run() {
     log_line("APP", fmt("AncsLink 启动，数据目录=%s", wstr_to_utf8(app_data_dir()).c_str()));
     emit(LinkState::Starting, "");
     while (!stop_.load()) {
-        RoundResult r = run_round(stop_, [this](LinkState s, const std::string& d) { emit(s, d); },
+        bool quickRestart = restart_.exchange(false);
+        abort_ = false;
+        RoundResult r = run_round(stop_, abort_,
+                                  [this](LinkState s, const std::string& d) { emit(s, d); },
                                   [this](const PhoneNotification& n) { if (onNotif_) onNotif_(n); });
-        if (stop_.load() || r == RoundResult::Stopped) break;
+        if (stop_.load()) break;
+        if (r == RoundResult::Stopped) {
+            if (restart_.exchange(false) || quickRestart) continue;
+            break;
+        }
         if (!autoReconnect_.load()) {
             log_line("APP", "自动重连已关闭，链路停止");
             break;
         }
+        if (restart_.exchange(false)) { emit(LinkState::Reconnecting, ""); continue; }
         emit(LinkState::Reconnecting, "");
         int delay = reconnectDelayMs_.load();
         if (delay < 1000) delay = 1000;
-        if (!sleep_stop((DWORD)delay, stop_)) break;
+        // Wait interruptibly: a user-triggered restart should not wait out the reconnect delay.
+        DWORD end = GetTickCount() + (DWORD)delay;
+        while (!stop_.load() && !restart_.load() && (int)(end - GetTickCount()) > 0) Sleep(50);
     }
     emit(LinkState::Stopped, "");
     RoUninitialize();
